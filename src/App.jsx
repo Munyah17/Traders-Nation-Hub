@@ -1,0 +1,1255 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api } from './lib/api'
+import './App.css'
+
+const emptyAccount = {
+  label: '',
+  login: '',
+  server: '',
+  environment: 'demo',
+  broker_type: 'auto',
+  terminal_label: 'primary',
+  terminal_path: 'C:\\Program Files\\MetaTrader 5\\terminal64.exe',
+  data_path: 'C:\\Program Files\\MetaTrader 5',
+  mcp_url: 'http://127.0.0.1:22346/mcp',
+  mcp_api_key: '',
+  password: '',
+  autostart: false,
+  notes: '',
+}
+
+const emptyBot = {
+  account_id: '',
+  name: 'Adaptive Gold + Synthetics',
+  symbols: 'XAUUSD, Volatility 75 Index',
+  timeframe: 'M15',
+  max_risk_percent: 0.5,
+  max_daily_loss_percent: 2,
+  max_drawdown_percent: 6,
+  max_positions: 2,
+  max_spread_points: 350,
+}
+
+const navigation = [
+  { id: 'overview', label: 'Overview', hint: 'System state' },
+  { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
+  { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
+  { id: 'bots', label: 'Bots', hint: 'Execution control' },
+  { id: 'ai', label: 'AI Governor', hint: 'Market context' },
+  { id: 'risk', label: 'Risk', hint: 'Limits & kill switch' },
+  { id: 'backtests', label: 'Backtests', hint: 'Compile & validate' },
+  { id: 'logs', label: 'Logs', hint: 'Control events' },
+]
+
+const pageCopy = {
+  overview: {
+    eyebrow: 'Operations',
+    title: 'Overview',
+    description: 'Terminal connectivity, execution readiness, and current control-plane state.',
+  },
+  revenue: {
+    eyebrow: 'Performance',
+    title: 'Revenue Analytics',
+    description: 'Observed equity movement, floating P&L, drawdown, and terminal snapshot history.',
+  },
+  accounts: {
+    eyebrow: 'Infrastructure',
+    title: 'Accounts',
+    description: 'Configure MetaTrader 5 terminal links and verify MCP connectivity before automation.',
+  },
+  bots: {
+    eyebrow: 'Execution',
+    title: 'Bots',
+    description: 'Create guarded strategy profiles, assign accounts, and control runtime state.',
+  },
+  ai: {
+    eyebrow: 'Decision Support',
+    title: 'AI Governor',
+    description: 'Evaluate market context and apply bounded bias or risk adjustments to running bots.',
+  },
+  risk: {
+    eyebrow: 'Controls',
+    title: 'Risk',
+    description: 'Review hard limits, recent control events, and the global execution kill switch.',
+  },
+  backtests: {
+    eyebrow: 'Validation',
+    title: 'Backtests',
+    description: 'Compile the expert advisor and run traceable Strategy Tester jobs.',
+  },
+  logs: {
+    eyebrow: 'Audit Trail',
+    title: 'Logs',
+    description: 'Inspect control-plane, execution, and risk events in chronological order.',
+  },
+}
+
+const timeFormatter = new Intl.DateTimeFormat(undefined, {
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+})
+
+const dateTimeFormatter = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+
+const accountMoneyFormatter = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+const percentFormatter = new Intl.NumberFormat(undefined, {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
+const axisMoneyFormatters = {
+  0: new Intl.NumberFormat(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 0 }),
+  1: new Intl.NumberFormat(undefined, { minimumFractionDigits: 1, maximumFractionDigits: 1 }),
+  2: new Intl.NumberFormat(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }),
+}
+
+function numericValue(value) {
+  if (value === null || value === undefined || value === '') return null
+  const numeric = Number(value)
+  return Number.isFinite(numeric) ? numeric : null
+}
+
+function formatAccountMoney(value) {
+  const numeric = numericValue(value)
+  return numeric === null ? '—' : accountMoneyFormatter.format(numeric)
+}
+
+function formatSignedAccountMoney(value) {
+  const numeric = numericValue(value)
+  if (numeric === null) return '—'
+  return `${numeric > 0 ? '+' : ''}${accountMoneyFormatter.format(numeric)}`
+}
+
+function formatPercent(value, signed = false) {
+  const numeric = numericValue(value)
+  if (numeric === null) return '—'
+  return `${signed && numeric > 0 ? '+' : ''}${percentFormatter.format(numeric)}%`
+}
+
+function formatAxisMoney(value, range) {
+  const digits = range >= 10 ? 0 : range >= 1 ? 1 : 2
+  return axisMoneyFormatters[digits].format(value)
+}
+
+function signedTone(value) {
+  const numeric = numericValue(value)
+  if (numeric === null || numeric === 0) return 'neutral'
+  return numeric > 0 ? 'good' : 'bad'
+}
+
+function formatPositionsDetail(value) {
+  const count = numericValue(value)
+  if (count === null) return 'Open positions unavailable'
+  return `${count} open ${count === 1 ? 'position' : 'positions'} included`
+}
+
+function tabFromLocation() {
+  const requested = new URLSearchParams(window.location.search).get('tab')
+  return navigation.some((item) => item.id === requested) ? requested : 'overview'
+}
+
+function Pill({ children, tone = 'neutral' }) {
+  return <span className={`pill pill-${tone}`}>{children}</span>
+}
+
+function Field({ label, children, hint }) {
+  return (
+    <label className="field">
+      <span className="field-label">{label}</span>
+      {children}
+      {hint ? <small className="field-hint">{hint}</small> : null}
+    </label>
+  )
+}
+
+function Card({ title, value, detail, tone = 'neutral' }) {
+  return (
+    <article className={`stat-card ${tone}`}>
+      <span className="stat-label">{title}</span>
+      <strong>{value}</strong>
+      <small>{detail}</small>
+    </article>
+  )
+}
+
+function EmptyState({ title, children }) {
+  return (
+    <div className="empty-state">
+      <strong>{title}</strong>
+      <p>{children}</p>
+    </div>
+  )
+}
+
+function EquityChart({ series }) {
+  const points = series
+    .map((point, index) => ({
+      timestamp: point.timestamp || `Snapshot ${index + 1}`,
+      equity: numericValue(point.equity),
+    }))
+    .filter((point) => point.equity !== null)
+    .map((point, index) => ({ ...point, index }))
+
+  if (points.length < 2) return null
+
+  const width = 760
+  const height = 260
+  const padding = { top: 18, right: 20, bottom: 34, left: 76 }
+  const values = points.map((point) => point.equity)
+  const dataMin = Math.min(...values)
+  const dataMax = Math.max(...values)
+  const spread = dataMax - dataMin || Math.max(Math.abs(dataMax) * 0.01, 1)
+  const min = dataMin - spread * 0.12
+  const max = dataMax + spread * 0.12
+  const chartWidth = width - padding.left - padding.right
+  const chartHeight = height - padding.top - padding.bottom
+  const xFor = (index) => padding.left + (index / (points.length - 1)) * chartWidth
+  const yFor = (value) => padding.top + ((max - value) / (max - min)) * chartHeight
+  const coordinates = points.map((point) => [xFor(point.index), yFor(point.equity)])
+  const linePath = coordinates.map(([x, y], index) => `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`).join(' ')
+  const baseline = height - padding.bottom
+  const areaPath = `${linePath} L${coordinates[coordinates.length - 1][0].toFixed(1)},${baseline} L${coordinates[0][0].toFixed(1)},${baseline} Z`
+  const ticks = Array.from({ length: 4 }, (_, index) => min + ((max - min) * index) / 3)
+  const first = points[0]
+  const latest = points[points.length - 1]
+  const change = latest.equity - first.equity
+  const chartDescription = `Equity moved from ${formatAccountMoney(first.equity)} to ${formatAccountMoney(latest.equity)} across ${points.length} stored snapshots, a change of ${formatSignedAccountMoney(change)}.`
+
+  return (
+    <figure className="equity-chart">
+      <div className="chart-scroll">
+        <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-labelledby="equity-chart-title equity-chart-description">
+          <title id="equity-chart-title">Observed equity curve</title>
+          <desc id="equity-chart-description">{chartDescription}</desc>
+          {ticks.map((tick) => {
+            const y = yFor(tick)
+            return (
+              <g key={tick}>
+                <line className="equity-grid-line" x1={padding.left} x2={width - padding.right} y1={y} y2={y} />
+                <text className="equity-tick" x={padding.left - 10} y={y + 4} textAnchor="end">{formatAxisMoney(tick, max - min)}</text>
+              </g>
+            )
+          })}
+          <line className="equity-axis" x1={padding.left} x2={width - padding.right} y1={baseline} y2={baseline} />
+          <path className="equity-area" d={areaPath} />
+          <path className="equity-line" d={linePath} />
+          <circle className="equity-point" cx={coordinates[0][0]} cy={coordinates[0][1]} r="4" />
+          <circle className="equity-point equity-point-latest" cx={coordinates[coordinates.length - 1][0]} cy={coordinates[coordinates.length - 1][1]} r="4.5" />
+        </svg>
+      </div>
+      <figcaption>
+        <span>First <strong translate="no">{first.timestamp}</strong></span>
+        <span>Latest <strong translate="no">{latest.timestamp}</strong></span>
+      </figcaption>
+    </figure>
+  )
+}
+
+function BrandMark() {
+  return (
+    <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+      <path d="M10 6v6M10 29v5M20 4v5M20 31v5M30 8v6M30 28v4" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+      <rect x="7" y="12" width="6" height="17" rx="1.4" fill="currentColor" />
+      <rect x="17" y="9" width="6" height="22" rx="1.4" fill="currentColor" opacity="0.82" />
+      <rect x="27" y="14" width="6" height="14" rx="1.4" fill="currentColor" opacity="0.64" />
+    </svg>
+  )
+}
+
+function NavIcon({ id }) {
+  const icons = {
+    overview: (
+      <>
+        <rect x="4" y="4" width="6" height="6" rx="1" />
+        <rect x="14" y="4" width="6" height="6" rx="1" />
+        <rect x="4" y="14" width="6" height="6" rx="1" />
+        <rect x="14" y="14" width="6" height="6" rx="1" />
+      </>
+    ),
+    revenue: (
+      <>
+        <path d="M4 19h16" />
+        <path d="M5 15l4-4 3 3 6-7" />
+        <path d="M15 7h3v3" />
+      </>
+    ),
+    accounts: (
+      <>
+        <circle cx="12" cy="8" r="3.5" />
+        <path d="M5 20a7 7 0 0 1 14 0" />
+      </>
+    ),
+    bots: (
+      <>
+        <rect x="6" y="6" width="12" height="12" rx="2" />
+        <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4" />
+      </>
+    ),
+    ai: (
+      <>
+        <path d="M12 3l1.7 5.1L19 10l-5.3 1.9L12 17l-1.7-5.1L5 10l5.3-1.9L12 3z" />
+        <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
+      </>
+    ),
+    risk: (
+      <>
+        <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
+        <path d="M12 8v5M12 16h.01" />
+      </>
+    ),
+    backtests: (
+      <>
+        <path d="M4 19h16" />
+        <path d="M7 16v-5M12 16V7M17 16v-8" />
+      </>
+    ),
+    logs: (
+      <>
+        <path d="M6 4h12M6 9h12M6 14h8M6 19h10" />
+      </>
+    ),
+  }
+
+  return (
+    <svg className="nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {icons[id]}
+    </svg>
+  )
+}
+
+function toneForStatus(status) {
+  if (status === true || ['running', 'mcp-connected', 'connected', 'online', 'available'].includes(status)) return 'good'
+  if (['halted', 'mcp-error', 'critical', 'failed', 'offline'].includes(status)) return 'bad'
+  if (status === false || ['stopped', 'paused'].includes(status)) return 'muted'
+  return 'warn'
+}
+
+function formatTimestamp(value) {
+  return value ? timeFormatter.format(value) : 'not yet'
+}
+
+function formatEventTime(value) {
+  if (!value) return 'Unknown time'
+  const normalized = typeof value === 'string' && !value.includes('T') ? value.replace(' ', 'T') : value
+  const date = new Date(normalized)
+  return Number.isNaN(date.getTime()) ? value : dateTimeFormatter.format(date)
+}
+
+function App() {
+  const menuButtonRef = useRef(null)
+  const closeButtonRef = useRef(null)
+  const confirmDialogRef = useRef(null)
+  const confirmCancelRef = useRef(null)
+  const confirmationReturnFocusRef = useRef(null)
+  const mainRef = useRef(null)
+  const [tab, setTab] = useState(tabFromLocation)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [paused, setPaused] = useState(false)
+  const [noticeHovered, setNoticeHovered] = useState(false)
+  const [confirmation, setConfirmation] = useState(null)
+  const [health, setHealth] = useState(null)
+  const [accounts, setAccounts] = useState([])
+  const [bots, setBots] = useState([])
+  const [decisions, setDecisions] = useState([])
+  const [events, setEvents] = useState([])
+  const [risk, setRisk] = useState(null)
+  const [mt5, setMt5] = useState(null)
+  const [eaStatus, setEaStatus] = useState(null)
+  const [revenueAnalytics, setRevenueAnalytics] = useState(null)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [busy, setBusy] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const [lastUpdated, setLastUpdated] = useState(null)
+  const [accountForm, setAccountForm] = useState(emptyAccount)
+  const [botForm, setBotForm] = useState(emptyBot)
+  const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false })
+  const [compileResult, setCompileResult] = useState(null)
+  const [backtestJobs, setBacktestJobs] = useState([])
+  const [backtestForm, setBacktestForm] = useState({
+    symbol: 'XAUUSD',
+    period: 'M15',
+    from: '2026.11.01',
+    to: '2026.12.20',
+    model: 1,
+    deposit: 10000,
+    inputs: 'InpUseControlFile=false\nInpWriteStatusFile=false\nInpEnableTrading=true\nInpSymbols=XAUUSD',
+  })
+
+  const safe = useCallback(async (promise, fallback) => {
+    try {
+      return await promise
+    } catch {
+      return fallback
+    }
+  }, [])
+
+  const load = useCallback(async () => {
+    const nextHealth = await safe(api.get('/api/health'), null)
+    setHealth(nextHealth)
+    setLastUpdated(new Date())
+    if (!nextHealth) {
+      setError(`Backend is not reachable at ${api.base}. Start it with: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`)
+      return
+    }
+    setError('')
+    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs] = await Promise.all([
+      safe(api.get('/api/accounts'), []),
+      safe(api.get('/api/bots'), []),
+      safe(api.get('/api/ai/decisions'), []),
+      safe(api.get('/api/risk/events'), []),
+      safe(api.get('/api/risk'), null),
+      safe(api.get('/api/mt5/status'), null),
+      safe(api.get('/api/mt5/ea-status'), null),
+      safe(api.get('/api/analytics/revenue'), null),
+      safe(api.get('/api/backtests/jobs'), []),
+    ])
+    setAccounts(nextAccounts || [])
+    setBots(nextBots || [])
+    setDecisions(nextDecisions || [])
+    setEvents(nextEvents || [])
+    setRisk(nextRisk)
+    setMt5(nextMt5)
+    setEaStatus(nextEa)
+    setRevenueAnalytics(nextRevenue)
+    setBacktestJobs(nextBacktestJobs || [])
+  }, [safe])
+
+  useEffect(() => {
+    if (paused) return undefined
+    const initial = window.setTimeout(load, 0)
+    const timer = window.setInterval(load, 10000)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
+  }, [load, paused])
+
+  useEffect(() => {
+    if (!notice || noticeHovered) return undefined
+    const timeout = window.setTimeout(() => setNotice(''), 5000)
+    return () => window.clearTimeout(timeout)
+  }, [notice, noticeHovered])
+
+  useEffect(() => {
+    document.body.classList.toggle('sidebar-open', sidebarOpen)
+    return () => document.body.classList.remove('sidebar-open')
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    if (!sidebarOpen) return undefined
+    closeButtonRef.current?.focus()
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') closeSidebar({ restoreFocus: true })
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [sidebarOpen])
+
+  useEffect(() => {
+    document.body.classList.toggle('dialog-open', Boolean(confirmation))
+    return () => document.body.classList.remove('dialog-open')
+  }, [confirmation])
+
+  useEffect(() => {
+    if (!confirmation) return undefined
+    confirmCancelRef.current?.focus()
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeConfirmation({ restoreFocus: true })
+        return
+      }
+      if (event.key !== 'Tab') return
+      const focusable = Array.from(confirmDialogRef.current?.querySelectorAll('button') || [])
+      if (!focusable.length) return
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault()
+        last.focus()
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault()
+        first.focus()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [confirmation])
+
+  useEffect(() => {
+    const desktopMedia = window.matchMedia('(min-width: 1181px)')
+    const closeOnDesktop = () => {
+      if (desktopMedia.matches) setSidebarOpen(false)
+    }
+    closeOnDesktop()
+    desktopMedia.addEventListener('change', closeOnDesktop)
+    return () => desktopMedia.removeEventListener('change', closeOnDesktop)
+  }, [])
+
+  useEffect(() => {
+    document.title = `${pageCopy[tab].title} — Money More Console`
+  }, [tab])
+
+  useEffect(() => {
+    const handlePopState = () => {
+      setTab(tabFromLocation())
+      focusMain()
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [])
+
+  function focusMain() {
+    window.requestAnimationFrame(() => {
+      window.scrollTo(0, 0)
+      mainRef.current?.focus({ preventScroll: true })
+    })
+  }
+
+  function closeSidebar({ restoreFocus = false } = {}) {
+    setSidebarOpen(false)
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => menuButtonRef.current?.focus())
+    }
+  }
+
+  function selectTab(nextTab, event) {
+    if (event) {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+      event.preventDefault()
+    }
+    setTab(nextTab)
+    closeSidebar()
+    const url = new URL(window.location.href)
+    if (nextTab === 'overview') url.searchParams.delete('tab')
+    else url.searchParams.set('tab', nextTab)
+    window.history.pushState(null, '', url)
+    focusMain()
+  }
+
+  async function refreshNow() {
+    setRefreshing(true)
+    try {
+      await load()
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  async function runAction(label, action, successMessage = 'Action completed.') {
+    setBusy(label)
+    setError('')
+    setNotice('')
+    try {
+      const result = await action()
+      await load()
+      const responseMessage = typeof result?.message === 'string' ? result.message : typeof result?.detail === 'string' ? result.detail : ''
+      setNotice(responseMessage || successMessage)
+      return result
+    } catch (err) {
+      setError(err.message)
+      return null
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function createAccount(event) {
+    event.preventDefault()
+    await runAction('create-account', async () => {
+      await api.post('/api/accounts', accountForm)
+      setAccountForm(emptyAccount)
+    }, 'Account saved.')
+  }
+
+  async function createBot(event) {
+    event.preventDefault()
+    await runAction('create-bot', async () => {
+      await api.post('/api/bots', {
+        ...botForm,
+        account_id: botForm.account_id ? Number(botForm.account_id) : null,
+        symbols: botForm.symbols.split(',').map((item) => item.trim()).filter(Boolean),
+        max_risk_percent: Number(botForm.max_risk_percent),
+        max_daily_loss_percent: Number(botForm.max_daily_loss_percent),
+        max_drawdown_percent: Number(botForm.max_drawdown_percent),
+        max_positions: Number(botForm.max_positions),
+        max_spread_points: Number(botForm.max_spread_points),
+      })
+    }, 'Bot profile created.')
+  }
+
+  async function analyze(event) {
+    event.preventDefault()
+    await runAction('analyze', async () => {
+      await api.post('/api/ai/analyze', {
+        ...aiForm,
+        bot_id: aiForm.bot_id ? Number(aiForm.bot_id) : null,
+      })
+    }, 'Market analysis completed.')
+  }
+
+  async function compileEa() {
+    const result = await runAction('compile', () => api.post('/api/backtests/compile', { install: true }), 'Compilation completed.')
+    if (result) setCompileResult(result)
+  }
+
+  async function runBacktest(event) {
+    event.preventDefault()
+    const inputs = {}
+    backtestForm.inputs.split('\n').forEach((line) => {
+      const [key, ...rest] = line.split('=')
+      if (key.trim() && rest.length) inputs[key.trim()] = rest.join('=').trim()
+    })
+    await runAction('run-backtest', () => api.post('/api/backtests/run', {
+      symbol: backtestForm.symbol,
+      period: backtestForm.period,
+      from: backtestForm.from,
+      to: backtestForm.to,
+      model: Number(backtestForm.model),
+      deposit: Number(backtestForm.deposit),
+      inputs,
+    }), 'Backtest job started.')
+  }
+
+  function requestConfirmation(config) {
+    confirmationReturnFocusRef.current = document.activeElement
+    setConfirmation(config)
+  }
+
+  function closeConfirmation({ restoreFocus = false } = {}) {
+    setConfirmation(null)
+    if (restoreFocus) {
+      window.requestAnimationFrame(() => confirmationReturnFocusRef.current?.focus?.())
+    }
+  }
+
+  function confirmSelection() {
+    const action = confirmation?.action
+    closeConfirmation({ restoreFocus: true })
+    action?.()
+  }
+
+  function haltBot(bot) {
+    requestConfirmation({
+      eyebrow: 'Execution control',
+      title: `Halt ${bot.name}?`,
+      message: 'New execution will be blocked until the bot is explicitly restarted. Open positions are not closed by this action.',
+      confirmLabel: 'Halt Bot',
+      tone: 'danger',
+      action: () => runAction(`halt-${bot.id}`, () => api.post(`/api/bots/${bot.id}/halt`), `Halt requested for ${bot.name}.`),
+    })
+  }
+
+  function updateKillSwitch(enabled) {
+    requestConfirmation({
+      eyebrow: 'Global risk control',
+      title: enabled ? 'Engage the global kill switch?' : 'Clear the global kill switch?',
+      message: enabled
+        ? 'All bot control files will block new execution. Open positions are not closed by this action.'
+        : 'Bots remain stopped, but future starts will no longer be blocked globally.',
+      confirmLabel: enabled ? 'Engage Kill Switch' : 'Clear Kill Switch',
+      tone: enabled ? 'danger' : 'warning',
+      action: () => runAction(enabled ? 'kill-on' : 'kill-off', () => api.post('/api/risk/kill-switch', { enabled, reason: 'dashboard manual action' }), enabled ? 'Global kill switch engaged.' : 'Global kill switch cleared.'),
+    })
+  }
+
+  const runningBots = bots.filter((bot) => bot.status === 'running').length
+  const connectedAccounts = accounts.filter((account) => ['connected', 'mcp-connected'].includes(account.status)).length
+  const currentPage = pageCopy[tab]
+  const recentRiskEvents = events.filter((event) => ['critical', 'warning'].includes(event.severity)).slice(0, 5)
+  const revenueSummary = revenueAnalytics?.summary || {}
+  const revenueSeries = Array.isArray(revenueAnalytics?.series) ? revenueAnalytics.series : []
+  const recentRevenueSnapshots = revenueSeries.slice(-10).reverse()
+  const floatingProfit = numericValue(revenueSummary.floating_profit)
+  const observedChange = numericValue(revenueSummary.observed_change)
+  const maxDrawdown = numericValue(revenueSummary.max_drawdown)
+  const revenueAvailable = Boolean(revenueAnalytics?.available)
+
+  return (
+    <div className="shell">
+      <div className="shell-body" inert={Boolean(confirmation)}>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      {sidebarOpen && <button type="button" className="sidebar-backdrop" aria-label="Close navigation" onClick={() => closeSidebar()} />}
+      <aside className={`sidebar${sidebarOpen ? ' open' : ''}`} id="primary-sidebar" aria-label="Workspace navigation">
+        <div className="brand">
+          <div className="brand-mark" aria-hidden="true"><BrandMark /></div>
+          <div className="brand-copy">
+            <strong translate="no">Money More</strong>
+            <span>MT5 control console</span>
+          </div>
+          <button type="button" ref={closeButtonRef} className="sidebar-close" aria-label="Close navigation" onClick={() => closeSidebar({ restoreFocus: true })}>×</button>
+        </div>
+
+        <nav className="nav-list" aria-label="Primary navigation">
+          <span className="nav-section-label">Workspace</span>
+          {navigation.map((item) => (
+            <a
+              key={item.id}
+              href={item.id === 'overview' ? '/' : `/?tab=${item.id}`}
+              className={tab === item.id ? 'active' : ''}
+              aria-current={tab === item.id ? 'page' : undefined}
+              onClick={(event) => selectTab(item.id, event)}
+            >
+              <NavIcon id={item.id} />
+              <span className="nav-copy">
+                <span>{item.label}</span>
+                <small>{item.hint}</small>
+              </span>
+            </a>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer" role="group" aria-label="System status summary">
+          <div className="status-row">
+            <span>Backend</span>
+            <Pill tone={health ? 'good' : 'bad'}>{health ? 'Online' : 'Offline'}</Pill>
+          </div>
+          <div className="status-row">
+            <span>Terminal</span>
+            <Pill tone={mt5?.terminal_exists ? 'good' : 'warn'}>{mt5?.terminal_exists ? 'Detected' : 'Unknown'}</Pill>
+          </div>
+          <div className="status-row">
+            <span>Kill switch</span>
+            <Pill tone={risk?.global_kill_switch ? 'bad' : 'good'}>{risk?.global_kill_switch ? 'Engaged' : 'Clear'}</Pill>
+          </div>
+        </div>
+      </aside>
+
+      <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
+        <header className="topbar">
+          <button type="button" ref={menuButtonRef} className="menu-button" aria-label="Open navigation" aria-controls="primary-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+            <span className="menu-lines" aria-hidden="true" />
+            <span>Menu</span>
+          </button>
+          <div className="topbar-copy">
+            <span className="eyebrow">{currentPage.eyebrow}</span>
+            <h1>{currentPage.title}</h1>
+            <p>{currentPage.description}</p>
+          </div>
+          <div className="topbar-actions">
+            <span className="refresh-meta">{lastUpdated ? `Updated ${formatTimestamp(lastUpdated)}` : 'Not updated yet'}</span>
+            <button type="button" onClick={() => setPaused((current) => !current)}>{paused ? 'Resume Updates' : 'Pause Updates'}</button>
+            <button type="button" className="secondary" onClick={refreshNow} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Data'}</button>
+          </div>
+        </header>
+
+        {error && (
+          <div className="error-banner" role="alert">
+            <strong>Action required</strong>
+            <span>{error}</span>
+          </div>
+        )}
+        {notice && !error && (
+          <div className="notice-banner" role="status" onMouseEnter={() => setNoticeHovered(true)} onMouseLeave={() => setNoticeHovered(false)}>
+            <strong>Completed</strong>
+            <span>{notice}</span>
+          </div>
+        )}
+
+        {tab === 'overview' && (
+          <section className="page-grid" aria-label="Operational overview">
+            <div className="stats-grid">
+              <Card title="Accounts" value={accounts.length} detail={`${connectedAccounts} connected terminal links`} tone={connectedAccounts ? 'good' : 'neutral'} />
+              <Card title="Running Bots" value={runningBots} detail={`${bots.length} configured profiles`} tone={runningBots ? 'good' : 'neutral'} />
+              <Card title="AI Decisions" value={decisions.length} detail={decisions[0]?.action || 'No decisions recorded'} />
+              <Card title="EA Bridge" value={eaStatus?.available ? 'Reporting' : 'Waiting'} detail={eaStatus?.available ? 'Status file detected' : 'Compile and attach the EA'} tone={eaStatus?.available ? 'good' : 'warn'} />
+            </div>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>System Readiness</h2>
+                  <p>Local terminal installation and control-file prerequisites.</p>
+                </div>
+                <Pill tone={mt5?.mql5_root_exists ? 'good' : 'bad'}>{mt5?.mql5_root_exists ? 'MT5 detected' : 'MT5 missing'}</Pill>
+              </div>
+              <div className="readiness-grid">
+                <div className="readiness-item">
+                  <span>MetaEditor</span>
+                  <strong>{mt5?.metaeditor_exists ? 'Found' : 'Missing'}</strong>
+                </div>
+                <div className="readiness-item">
+                  <span>Terminal</span>
+                  <strong>{mt5?.terminal_exists ? 'Found' : 'Missing'}</strong>
+                </div>
+                <div className="readiness-item">
+                  <span>MQL5 root</span>
+                  <strong translate="no">{mt5?.mql5_root || 'Unknown'}</strong>
+                </div>
+                <div className="readiness-item">
+                  <span>Control file</span>
+                  <strong>{mt5?.files?.control_exists ? 'Written' : 'Not written'}</strong>
+                </div>
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Autonomy Boundary</h2>
+                  <p>Deterministic limits stay outside the model.</p>
+                </div>
+                <Pill tone="warn">Strict</Pill>
+              </div>
+              <ul className="check-list">
+                <li>AI can select bias, block trading, and scale risk down.</li>
+                <li>AI cannot exceed trade, daily-loss, drawdown, spread, or position limits.</li>
+                <li>Every entry requires a stop loss and exact money-at-risk sizing.</li>
+                <li>Live trading remains disabled until demo evidence exists and the EA is attached.</li>
+              </ul>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Latest EA Heartbeat</h2>
+                  <p>Most recent state reported by the terminal bridge.</p>
+                </div>
+                <Pill tone={eaStatus?.available ? 'good' : 'muted'}>{eaStatus?.available ? 'Live' : 'None'}</Pill>
+              </div>
+              {eaStatus?.available ? (
+                <dl className="kv">
+                  <div><dt>Equity</dt><dd>{eaStatus.equity ?? 'Unknown'}</dd></div>
+                  <div><dt>Positions</dt><dd>{eaStatus.positions ?? 'Unknown'}</dd></div>
+                  <div><dt>Halted</dt><dd>{String(eaStatus.halted ?? 'unknown')}</dd></div>
+                  <div><dt>Updated</dt><dd>{eaStatus.timestamp || 'Unknown'}</dd></div>
+                </dl>
+              ) : <EmptyState title="No heartbeat yet">The EA has not written its status file. Compile the expert advisor and attach it to a configured terminal.</EmptyState>}
+            </section>
+          </section>
+        )}
+
+        {tab === 'accounts' && (
+          <section className="two-column" aria-label="Account configuration">
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Configured Accounts</h2>
+                  <p>Terminal links available to the execution layer.</p>
+                </div>
+                <Pill>{accounts.length}</Pill>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th scope="col">Label</th><th scope="col">Login</th><th scope="col">Server</th><th scope="col">Status</th><th scope="col">Actions</th></tr>
+                  </thead>
+                  <tbody>
+                    {accounts.map((account) => (
+                      <tr key={account.id}>
+                        <td><strong>{account.label}</strong><small>{account.environment}</small></td>
+                        <td translate="no">{account.login}</td>
+                        <td translate="no">{account.server}</td>
+                        <td><Pill tone={toneForStatus(account.status)}>{account.status}</Pill></td>
+                        <td className="actions">
+                          <button type="button" disabled={busy === `test-mcp-${account.id}`} onClick={() => runAction(`test-mcp-${account.id}`, () => api.post(`/api/accounts/${account.id}/test-mcp`), `MCP test completed for ${account.label}.`)}>{busy === `test-mcp-${account.id}` ? 'Testing…' : 'Test MCP'}</button>
+                          <button type="button" disabled={busy === `launch-${account.id}`} onClick={() => runAction(`launch-${account.id}`, () => api.post(`/api/accounts/${account.id}/launch-terminal`), `Terminal launch requested for ${account.label}.`)}>{busy === `launch-${account.id}` ? 'Launching…' : 'Launch'}</button>
+                        </td>
+                      </tr>
+                    ))}
+                    {!accounts.length && <tr><td colSpan="5"><EmptyState title="No accounts configured">Add a demo terminal connection before creating or running bots.</EmptyState></td></tr>}
+                  </tbody>
+                </table>
+              </div>
+              <p className="muted-text security-note">Passwords and MCP keys are encrypted with Windows DPAPI and are never returned by the API.</p>
+            </section>
+
+            <form className="panel form" onSubmit={createAccount}>
+              <div className="panel-header">
+                <div>
+                  <h2>Add Account</h2>
+                  <p>Use a demo account until execution evidence exists.</p>
+                </div>
+                <Pill tone="warn">Demo first</Pill>
+              </div>
+              <Field label="Label"><input required name="account-label" autoComplete="off" spellCheck={false} value={accountForm.label} onChange={(e) => setAccountForm({ ...accountForm, label: e.target.value })} /></Field>
+              <div className="form-row">
+                <Field label="Login"><input required name="account-login" autoComplete="off" spellCheck={false} inputMode="numeric" value={accountForm.login} onChange={(e) => setAccountForm({ ...accountForm, login: e.target.value })} /></Field>
+                <Field label="Server"><input required name="account-server" autoComplete="off" spellCheck={false} value={accountForm.server} onChange={(e) => setAccountForm({ ...accountForm, server: e.target.value })} /></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Environment"><select name="account-environment" autoComplete="off" value={accountForm.environment} onChange={(e) => setAccountForm({ ...accountForm, environment: e.target.value })}><option>demo</option><option>live</option></select></Field>
+                <Field label="Broker Type"><select name="broker-type" autoComplete="off" value={accountForm.broker_type} onChange={(e) => setAccountForm({ ...accountForm, broker_type: e.target.value })}><option>auto</option><option>deriv</option><option>metals</option><option>forex</option></select></Field>
+              </div>
+              <Field label="Terminal Path"><input name="terminal-path" autoComplete="off" spellCheck={false} value={accountForm.terminal_path} onChange={(e) => setAccountForm({ ...accountForm, terminal_path: e.target.value })} /></Field>
+              <Field label="Terminal Data Path"><input name="terminal-data-path" autoComplete="off" spellCheck={false} value={accountForm.data_path} onChange={(e) => setAccountForm({ ...accountForm, data_path: e.target.value })} /></Field>
+              <Field label="MCP URL"><input name="mcp-url" type="url" autoComplete="off" spellCheck={false} value={accountForm.mcp_url} onChange={(e) => setAccountForm({ ...accountForm, mcp_url: e.target.value })} /></Field>
+              <Field label="MCP API Key" hint="Write-only secret stored locally."><input name="mcp-api-key" type="password" autoComplete="new-password" value={accountForm.mcp_api_key} onChange={(e) => setAccountForm({ ...accountForm, mcp_api_key: e.target.value })} /></Field>
+              <Field label="Trading Password" hint="Prefer terminal-saved credentials where possible."><input name="trading-password" type="password" autoComplete="new-password" value={accountForm.password} onChange={(e) => setAccountForm({ ...accountForm, password: e.target.value })} /></Field>
+              <button type="submit" className="primary" disabled={busy === 'create-account'}>{busy === 'create-account' ? 'Saving…' : 'Save Account'}</button>
+            </form>
+          </section>
+        )}
+
+        {tab === 'bots' && (
+          <section className="two-column" aria-label="Bot configuration">
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Bot Profiles</h2>
+                  <p>Guarded strategy configurations and runtime controls.</p>
+                </div>
+                <Pill>{bots.length}</Pill>
+              </div>
+              <div className="bot-list">
+                {bots.map((bot) => (
+                  <article className="bot-card" key={bot.id}>
+                    <div className="bot-main">
+                      <div className="bot-title-row">
+                        <h3>{bot.name}</h3>
+                        <Pill tone={toneForStatus(bot.status)}>{bot.status}</Pill>
+                      </div>
+                      <p translate="no">{bot.symbols.join(' · ')} — {bot.timeframe}</p>
+                      <div className="metric-strip" role="group" aria-label="Bot risk limits">
+                        <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
+                        <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>
+                        <span>Positions <strong>{bot.max_positions}</strong></span>
+                      </div>
+                    </div>
+                    <div className="bot-actions">
+                      <button type="button" disabled={bot.status === 'running' || busy === `start-${bot.id}`} onClick={() => runAction(`start-${bot.id}`, () => api.post(`/api/bots/${bot.id}/start`), `Start requested for ${bot.name}.`)}>{busy === `start-${bot.id}` ? 'Starting…' : 'Start'}</button>
+                      <button type="button" disabled={bot.status !== 'running' || busy === `stop-${bot.id}`} onClick={() => runAction(`stop-${bot.id}`, () => api.post(`/api/bots/${bot.id}/stop`), `Stop requested for ${bot.name}.`)}>{busy === `stop-${bot.id}` ? 'Stopping…' : 'Stop'}</button>
+                      <button type="button" className="danger" disabled={bot.status === 'halted' || busy === `halt-${bot.id}`} onClick={() => haltBot(bot)}>{busy === `halt-${bot.id}` ? 'Halting…' : 'Halt'}</button>
+                    </div>
+                  </article>
+                ))}
+                {!bots.length && <EmptyState title="No bots configured">Create a guarded profile to define symbols, timeframes, and hard risk limits.</EmptyState>}
+              </div>
+            </section>
+
+            <form className="panel form" onSubmit={createBot}>
+              <div className="panel-header">
+                <div>
+                  <h2>Create Adaptive Bot</h2>
+                  <p>Risk limits are enforced outside the AI layer.</p>
+                </div>
+                <Pill tone="good">Guarded</Pill>
+              </div>
+              <Field label="Name"><input required name="bot-name" autoComplete="off" spellCheck={false} value={botForm.name} onChange={(e) => setBotForm({ ...botForm, name: e.target.value })} /></Field>
+              <Field label="Account"><select name="bot-account" autoComplete="off" value={botForm.account_id} onChange={(e) => setBotForm({ ...botForm, account_id: e.target.value })}><option value="">Unassigned</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.label} ({account.login})</option>)}</select></Field>
+              <Field label="Symbols, Comma Separated"><input name="bot-symbols" autoComplete="off" spellCheck={false} value={botForm.symbols} onChange={(e) => setBotForm({ ...botForm, symbols: e.target.value })} /></Field>
+              <div className="form-row">
+                <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => setBotForm({ ...botForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Risk per Trade %"><input name="risk-per-trade" type="number" step="0.1" min="0.1" max="2" inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
+                <Field label="Max Spread Points"><input name="max-spread" type="number" inputMode="numeric" autoComplete="off" value={botForm.max_spread_points} onChange={(e) => setBotForm({ ...botForm, max_spread_points: e.target.value })} /></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Daily Loss %"><input name="daily-loss" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_daily_loss_percent} onChange={(e) => setBotForm({ ...botForm, max_daily_loss_percent: e.target.value })} /></Field>
+                <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
+              </div>
+              <button type="submit" className="primary" disabled={busy === 'create-bot'}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
+            </form>
+          </section>
+        )}
+
+        {tab === 'ai' && (
+          <section className="two-column" aria-label="AI governor">
+            <form className="panel form" onSubmit={analyze}>
+              <div className="panel-header">
+                <div>
+                  <h2>Market Analysis</h2>
+                  <p>Generate a bounded decision from public context.</p>
+                </div>
+                <Pill tone="warn">Bounded autonomy</Pill>
+              </div>
+              <Field label="Bot"><select name="analysis-bot" autoComplete="off" value={aiForm.bot_id} onChange={(e) => setAiForm({ ...aiForm, bot_id: e.target.value })}><option value="">Analysis only</option>{bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></Field>
+              <div className="form-row">
+                <Field label="Symbol"><input name="analysis-symbol" autoComplete="off" spellCheck={false} value={aiForm.symbol} onChange={(e) => setAiForm({ ...aiForm, symbol: e.target.value })} /></Field>
+                <Field label="Timeframe"><select name="analysis-timeframe" autoComplete="off" value={aiForm.timeframe} onChange={(e) => setAiForm({ ...aiForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+              </div>
+              <Field label="Public News, Economic, or Market Context" hint="Paste public headlines, calendar events, or observations."><textarea name="market-context" rows="9" autoComplete="off" spellCheck={true} value={aiForm.context} onChange={(e) => setAiForm({ ...aiForm, context: e.target.value })} /></Field>
+              <label className="checkbox"><input type="checkbox" checked={aiForm.apply} onChange={(e) => setAiForm({ ...aiForm, apply: e.target.checked })} /> <span>Apply resulting bias and risk multiplier to the selected running bot</span></label>
+              <button type="submit" className="primary" disabled={busy === 'analyze'}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze Market Context'}</button>
+              <p className="muted-text">If OPENAI_API_KEY and AI_MODEL are configured, the backend uses the external model. Otherwise it uses the embedded deterministic event-risk engine.</p>
+            </form>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Decision Log</h2>
+                  <p>Recent analysis outcomes and applied constraints.</p>
+                </div>
+                <Pill>{decisions.length}</Pill>
+              </div>
+              <div className="decision-list">
+                {decisions.map((decision) => (
+                  <article key={decision.id}>
+                    <div className="record-heading"><strong>{decision.action}</strong><Pill tone={decision.risk_multiplier === 0 ? 'bad' : decision.risk_multiplier < 0.6 ? 'warn' : 'good'}>Risk ×{decision.risk_multiplier}</Pill></div>
+                    <small>{decision.symbol} · Confidence {decision.confidence} · {formatEventTime(decision.created_at)}</small>
+                    <p>{decision.rationale}</p>
+                  </article>
+                ))}
+                {!decisions.length && <EmptyState title="No AI decisions yet">Run an analysis to create the first bounded market decision.</EmptyState>}
+              </div>
+            </section>
+          </section>
+        )}
+
+        {tab === 'revenue' && (
+          <section className="page-grid" aria-label="Revenue analytics">
+            <div className="stats-grid">
+              <Card title="Current Equity" value={formatAccountMoney(revenueSummary.current_equity)} detail={revenueAvailable ? `Balance ${formatAccountMoney(revenueSummary.current_balance)} · account currency` : 'No terminal snapshot available'} tone={revenueAvailable ? 'good' : 'neutral'} />
+              <Card title="Floating P&L" value={formatSignedAccountMoney(floatingProfit)} detail={revenueAvailable ? formatPositionsDetail(revenueSummary.positions) : 'Open-position valuation unavailable'} tone={signedTone(floatingProfit)} />
+              <Card title="Observed Change" value={formatSignedAccountMoney(observedChange)} detail={revenueSeries.length ? `${formatPercent(revenueSummary.observed_change_percent, true)} since first snapshot` : 'No observation window yet'} tone={signedTone(observedChange)} />
+              <Card title="Max Drawdown" value={formatAccountMoney(maxDrawdown)} detail={revenueSeries.length ? `${formatPercent(revenueSummary.max_drawdown_percent)} below observed peak` : 'No equity observations yet'} tone={maxDrawdown > 0 ? 'warn' : 'neutral'} />
+            </div>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Observed Equity Curve</h2>
+                  <p>Periodic terminal snapshots stored locally by the control plane.</p>
+                </div>
+                <Pill tone={revenueSeries.length ? 'good' : 'muted'}>{revenueSeries.length} snapshots</Pill>
+              </div>
+              {revenueSeries.length > 1 ? (
+                <EquityChart series={revenueSeries} />
+              ) : (
+                <EmptyState title={revenueAvailable ? 'Collecting baseline snapshots' : 'Waiting for EA telemetry'}>
+                  {revenueAnalytics
+                    ? 'The backend records equity snapshots while the expert advisor heartbeat is available. At least two snapshots are required before the curve can be drawn.'
+                    : 'The revenue analytics endpoint is unavailable. Restart the backend so it can load the analytics collector and begin storing equity snapshots.'}
+                </EmptyState>
+              )}
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Measurement Scope</h2>
+                  <p>What these numbers do—and do not—represent.</p>
+                </div>
+                <Pill tone="warn">Important</Pill>
+              </div>
+              <ul className="check-list">
+                <li>Equity movement includes open-position floating profit and loss.</li>
+                <li>Observed change is measured only since the first locally stored snapshot; it is not lifetime account performance.</li>
+                <li>Closed-trade revenue attribution is not available yet because terminal trade history is not ingested.</li>
+                <li>Values remain in the account currency reported by the terminal; no currency conversion is applied.</li>
+              </ul>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Collection Status</h2>
+                  <p>Telemetry coverage behind the analytics view.</p>
+                </div>
+                <Pill tone={revenueAvailable ? 'good' : 'muted'}>{revenueAvailable ? 'Collecting' : 'Waiting'}</Pill>
+              </div>
+              <dl className="kv">
+                <div><dt>Telemetry bridge</dt><dd>{revenueAvailable ? 'Reporting' : 'No heartbeat'}</dd></div>
+                <div><dt>Stored snapshots</dt><dd>{revenueSummary.snapshots ?? 0}</dd></div>
+                <div><dt>Terminal account</dt><dd translate="no">{revenueSummary.account ?? 'Unknown'}</dd></div>
+                <div><dt>Observation window</dt><dd translate="no">{revenueSummary.first_timestamp ? `${revenueSummary.first_timestamp} → ${revenueSummary.latest_timestamp}` : 'Not started'}</dd></div>
+              </dl>
+            </section>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Recent Snapshots</h2>
+                  <p>Accessible tabular record backing the equity curve.</p>
+                </div>
+                <Pill>{recentRevenueSnapshots.length}</Pill>
+              </div>
+              {recentRevenueSnapshots.length ? (
+                <div className="table-wrap">
+                  <table>
+                    <caption>Most recent equity snapshots, shown in terminal server time</caption>
+                    <thead>
+                      <tr><th scope="col">Time</th><th scope="col">Account</th><th scope="col">Equity</th><th scope="col">Balance</th><th scope="col">Floating P&L</th><th scope="col">Positions</th></tr>
+                    </thead>
+                    <tbody>
+                      {recentRevenueSnapshots.map((point) => (
+                        <tr key={point.id ?? `${point.account}-${point.timestamp}`}>
+                          <td><strong translate="no">{point.timestamp}</strong></td>
+                          <td translate="no">{point.account}</td>
+                          <td>{formatAccountMoney(point.equity)}</td>
+                          <td>{formatAccountMoney(point.balance)}</td>
+                          <td>{formatSignedAccountMoney(point.floating_profit)}</td>
+                          <td>{point.positions ?? '—'}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <EmptyState title="No snapshots stored">Attach the expert advisor and keep the backend running to begin building local performance history.</EmptyState>}
+            </section>
+          </section>
+        )}
+
+        {tab === 'risk' && (
+          <section className="page-grid" aria-label="Risk controls">
+            <section className="panel danger-panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Global Kill Switch</h2>
+                  <p>Immediate control-plane intervention for every configured bot.</p>
+                </div>
+                <Pill tone={risk?.global_kill_switch ? 'bad' : 'good'}>{risk?.global_kill_switch ? 'Engaged' : 'Clear'}</Pill>
+              </div>
+              <p>Engaging this rewrites every bot control file with the EA kill switch enabled, blocks new backend starts, and leaves bots stopped when cleared.</p>
+              <div className="actions">
+                <button type="button" className="danger" disabled={risk?.global_kill_switch === true || busy === 'kill-on'} onClick={() => updateKillSwitch(true)}>{busy === 'kill-on' ? 'Engaging…' : 'Engage Kill Switch'}</button>
+                <button type="button" disabled={risk?.global_kill_switch === false || busy === 'kill-off'} onClick={() => updateKillSwitch(false)}>{busy === 'kill-off' ? 'Clearing…' : 'Clear Kill Switch'}</button>
+              </div>
+            </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Recent Risk Events</h2>
+                  <p>Warnings and critical events requiring attention.</p>
+                </div>
+                <Pill>{recentRiskEvents.length}</Pill>
+              </div>
+              <div className="event-list compact">
+                {recentRiskEvents.map((event) => (
+                  <article key={event.id}>
+                    <div className="record-heading"><strong>{event.event_type}</strong><Pill tone={event.severity === 'critical' ? 'bad' : 'warn'}>{event.severity}</Pill></div>
+                    <small>{formatEventTime(event.created_at)}</small>
+                    <p>{event.message}</p>
+                  </article>
+                ))}
+                {!recentRiskEvents.length && <EmptyState title="No active risk events">Warnings and critical control events will appear here.</EmptyState>}
+              </div>
+            </section>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Hard Risk Rules</h2>
+                  <p>Constraints enforced by the backend and expert advisor.</p>
+                </div>
+              </div>
+              <ul className="check-list rule-list">{(risk?.hard_rules || []).map((rule) => <li key={rule}>{rule}</li>)}</ul>
+              {!risk?.hard_rules?.length && <EmptyState title="Risk rules unavailable">Start the backend to load the active control-plane rules.</EmptyState>}
+            </section>
+          </section>
+        )}
+
+        {tab === 'backtests' && (
+          <section className="two-column" aria-label="Backtesting and compilation">
+            <div className="stack">
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Compile EA</h2>
+                    <p>Build project MQL5 files and install clean artifacts.</p>
+                  </div>
+                  <Pill tone="good">0 warnings required</Pill>
+                </div>
+                <p>Compile every project MQL5 file and install clean .ex5 artifacts into the active MT5 terminal.</p>
+                <button type="button" className="primary" onClick={compileEa} disabled={busy === 'compile'}>{busy === 'compile' ? 'Compiling…' : 'Compile and Install EA'}</button>
+                {compileResult && <pre className="output">{compileResult.stdout}</pre>}
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Backtest Jobs</h2>
+                    <p>Strategy Tester runs started during this backend session.</p>
+                  </div>
+                  <Pill>{backtestJobs.length}</Pill>
+                </div>
+                <div className="decision-list">
+                  {backtestJobs.map((job) => (
+                    <article key={job.id}>
+                      <div className="record-heading"><strong translate="no">{job.symbol} {job.period}</strong><Pill tone={job.status === 'completed' ? 'good' : job.status === 'failed' ? 'bad' : 'warn'}>{job.status}</Pill></div>
+                      <small>{job.date_from} → {job.date_to} · Model {job.model} · {formatEventTime(job.created_at)}</small>
+                      <p>{(job.output || 'Waiting for Strategy Tester output…').split('\n').slice(-8).join('\n')}</p>
+                      {job.output && <details><summary>Full output</summary><pre className="output">{job.output}</pre></details>}
+                    </article>
+                  ))}
+                  {!backtestJobs.length && <EmptyState title="No backtest jobs">Start a Strategy Tester run to validate execution behavior and record the evidence here.</EmptyState>}
+                </div>
+              </section>
+            </div>
+
+            <form className="panel form" onSubmit={runBacktest}>
+              <div className="panel-header">
+                <div>
+                  <h2>Run Strategy Tester</h2>
+                  <p>Use realistic tick data before drawing conclusions.</p>
+                </div>
+                <Pill tone="warn">Close MT5 first</Pill>
+              </div>
+              <Field label="Symbol"><input required name="backtest-symbol" autoComplete="off" spellCheck={false} value={backtestForm.symbol} onChange={(e) => setBacktestForm({ ...backtestForm, symbol: e.target.value })} /></Field>
+              <div className="form-row">
+                <Field label="Timeframe"><select name="backtest-timeframe" autoComplete="off" value={backtestForm.period} onChange={(e) => setBacktestForm({ ...backtestForm, period: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Tick Model"><select name="tick-model" autoComplete="off" value={backtestForm.model} onChange={(e) => setBacktestForm({ ...backtestForm, model: e.target.value })}><option value="1">M1 OHLC smoke</option><option value="4">Real ticks verdict</option><option value="0">Every tick generated</option><option value="2">Open prices</option></select></Field>
+              </div>
+              <div className="form-row">
+                <Field label="From YYYY.MM.DD"><input required name="backtest-from" autoComplete="off" inputMode="decimal" pattern="\d{4}\.\d{2}\.\d{2}" title="Use the YYYY.MM.DD format" value={backtestForm.from} onChange={(e) => setBacktestForm({ ...backtestForm, from: e.target.value })} /></Field>
+                <Field label="To YYYY.MM.DD"><input required name="backtest-to" autoComplete="off" inputMode="decimal" pattern="\d{4}\.\d{2}\.\d{2}" title="Use the YYYY.MM.DD format" value={backtestForm.to} onChange={(e) => setBacktestForm({ ...backtestForm, to: e.target.value })} /></Field>
+              </div>
+              <Field label="Deposit"><input name="backtest-deposit" type="number" min="100" inputMode="decimal" autoComplete="off" value={backtestForm.deposit} onChange={(e) => setBacktestForm({ ...backtestForm, deposit: e.target.value })} /></Field>
+              <Field label="EA Input Overrides, One per Line"><textarea name="ea-inputs" rows="6" autoComplete="off" spellCheck={false} value={backtestForm.inputs} onChange={(e) => setBacktestForm({ ...backtestForm, inputs: e.target.value })} /></Field>
+              <button type="submit" className="primary" disabled={busy === 'run-backtest'}>{busy === 'run-backtest' ? 'Starting…' : 'Start Backtest Job'}</button>
+              <p className="muted-text">Use model 1 only for quick smoke tests. Any performance verdict requires model 4, adequate history quality, realistic costs, and out-of-sample validation.</p>
+            </form>
+          </section>
+        )}
+
+        {tab === 'logs' && (
+          <section className="panel wide" aria-label="Control and risk event log">
+            <div className="panel-header">
+              <div>
+                <h2>Control & Risk Events</h2>
+                <p>Audit trail for backend control-plane actions.</p>
+              </div>
+              <Pill>{events.length}</Pill>
+            </div>
+            <div className="event-list">
+              {events.map((event) => (
+                <article key={event.id}>
+                  <div className="record-heading"><strong>{event.event_type}</strong><Pill tone={event.severity === 'critical' ? 'bad' : event.severity === 'warning' ? 'warn' : 'neutral'}>{event.severity}</Pill></div>
+                  <small>{formatEventTime(event.created_at)}</small>
+                  <p>{event.message}</p>
+                </article>
+              ))}
+              {!events.length && <EmptyState title="No events yet">Control actions, risk interventions, and execution events will appear here.</EmptyState>}
+            </div>
+          </section>
+        )}
+      </main>
+      </div>
+
+      {confirmation && (
+        <div className="dialog-layer">
+          <section
+            ref={confirmDialogRef}
+            className={`confirm-dialog ${confirmation.tone === 'danger' ? 'danger' : ''}`}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirm-dialog-title"
+            aria-describedby="confirm-dialog-message"
+          >
+            <span className="eyebrow">{confirmation.eyebrow}</span>
+            <h2 id="confirm-dialog-title">{confirmation.title}</h2>
+            <p id="confirm-dialog-message">{confirmation.message}</p>
+            <div className="dialog-actions">
+              <button type="button" ref={confirmCancelRef} onClick={() => closeConfirmation({ restoreFocus: true })}>Cancel</button>
+              <button type="button" className={confirmation.tone === 'danger' ? 'danger' : 'primary'} onClick={confirmSelection}>{confirmation.confirmLabel}</button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  )
+}
+
+export default App

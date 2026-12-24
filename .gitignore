@@ -1,0 +1,64 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Python artifacts
+__pycache__/
+*.py[cod]
+
+# MetaTrader 5 build artifacts
+*.ex5
+tester_runs/
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Local AI assistant tooling (machine-local, large)
+.agents/
+.adal/
+.aider-desk/
+.bob/
+.claude/
+.codeartsdoer/
+.codebuddy/
+.codemaker/
+.continue/
+.forge/
+.inferencesh/
+.jazz/
+.kode/
+.lingma/
+.moxby/
+.neovate/
+.terramind/
+.tinycloud/
+.trae/
+
+# Local secrets, credentials store, and runtime state
+.env
+.env.*
+!.env.example
+backend/data/
+data/
+
+# Stray shell artifacts
+NUL
+nul

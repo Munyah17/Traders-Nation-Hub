@@ -1,0 +1,820 @@
+//+------------------------------------------------------------------+
+//| MoneyMoreAutonomousEA.mq5                                        |
+//| Adaptive multi-symbol EA supervised by the Money More dashboard. |
+//| Educational prototype: compile, backtest, and forward-test on    |
+//| demo before any live use. No profit is claimed or implied.       |
+//+------------------------------------------------------------------+
+#property copyright "Money More App"
+#property version   "1.00"
+#property description "Adaptive multi-symbol MT5 execution engine with deterministic risk controls."
+
+#include <SkillKit\SkillKit_Time.mqh>
+#include <SkillKit\SkillKit_Risk.mqh>
+#include <SkillKit\SkillKit_Trade.mqh>
+#include <SkillKit\SkillKit_Structure.mqh>
+
+#define MM_MAX_SYMBOLS 8
+
+input group ".......... Symbols and execution"
+input string            InpSymbols             = "XAUUSD";       // Symbols, comma separated; use exact broker names
+input ENUM_TIMEFRAMES   InpTimeframe           = PERIOD_M15;     // Signal timeframe
+input bool              InpEnableTrading       = false;          // Fallback trading enabled if no control file exists
+input ulong             InpMagic               = 90241001;       // Magic number
+input int               InpDeviationPts        = 30;             // Max slippage in points
+input string            InpOrderComment        = "MoneyMore";    // Order comment
+
+input group ".......... Risk limits"
+input double            InpRiskPercent         = 0.50;           // Base risk per trade, % of balance
+input double            InpMaxDailyLossPercent = 2.00;           // Daily loss limit, % of balance
+input double            InpMaxDrawdownPercent  = 6.00;           // Max loss from start balance, % of balance
+input double            InpFloatShieldPercent  = 1.50;           // Floating loss shield, % of balance (0=off)
+input double            InpCommissionPerLot    = 0.0;            // Round-turn commission per lot
+input double            InpMarginUse           = 0.50;           // Max free-margin fraction per trade
+input int               InpMaxPositions        = 2;              // Maximum concurrent EA positions
+input int               InpMaxSpreadPoints     = 350;            // Maximum spread in points (0=off)
+input double            InpMaxSpreadAtrFraction = 0.12;          // Max spread as fraction of ATR (0=off)
+
+input group ".......... Strategy"
+input int               InpEmaFast             = 21;             // Fast EMA period
+input int               InpEmaSlow             = 55;             // Slow EMA period
+input int               InpAtrPeriod           = 14;             // ATR period
+input int               InpAdxPeriod           = 14;             // ADX period
+input int               InpRsiPeriod           = 14;             // RSI period
+input int               InpBandsPeriod         = 20;             // Bollinger period
+input double            InpBandsDeviation      = 2.0;            // Bollinger deviation
+input double            InpAdxTrendMin         = 20.0;           // Minimum ADX for trend entries
+input double            InpAdxRangeMax         = 16.0;           // Maximum ADX for range entries
+input double            InpAtrStopMult         = 2.2;            // Stop distance in ATR
+input double            InpAtrTargetMult       = 3.2;            // Trend target distance in ATR
+input double            InpTrailTriggerAtr     = 1.2;            // Trailing activation in ATR (0=off)
+input double            InpTrailDistanceAtr    = 1.6;            // Trailing distance in ATR
+input int               InpEntryCooldownMinutes = 30;            // Cooldown after a failed order
+input bool              InpAllowTrend          = true;           // Allow trend pullback entries
+input bool              InpAllowMeanReversion  = true;           // Allow range mean-reversion entries
+input int               InpSwingK              = 3;              // Confirmed swing strength for structure breakouts
+input int               InpSwingLookback       = 120;            // Bars scanned for confirmed swings
+input int               InpEntryBufferPoints   = 30;             // Breakout confirmation buffer in points
+input int               InpStopBufferPoints    = 80;             // Structure stop buffer in points
+input double            InpBreakoutRewardRisk  = 1.80;           // Structure breakout target in risk multiples
+input double            InpMaxStructureStopAtr = 4.00;           // Skip breakout if stop exceeds ATR multiple (0=off)
+
+input group ".......... Adaptive volatility"
+input int               InpAtrLookback         = 20;             // ATR baseline lookback
+input double            InpReduceAtAtrRatio    = 1.35;           // Reduce risk above this ATR ratio
+input double            InpBlockAtAtrRatio     = 2.25;           // Block entries above this ATR ratio
+input double            InpReducedRiskFactor   = 0.50;           // Risk factor in elevated volatility
+input double            InpCalmRiskFactor      = 0.85;           // Risk factor in quiet compression
+
+input group ".......... Dashboard control"
+input bool              InpUseControlFile      = true;           // Read dashboard control file (disable for isolated tester runs)
+input string            InpControlFile         = "MoneyMore_control.csv";  // Control file in MQL5\Files
+input string            InpStatusFile          = "MoneyMore_status.json";  // Status file in MQL5\Files
+input bool              InpWriteStatusFile     = true;           // Write dashboard status file
+input int               InpTimerSeconds        = 5;              // Control/evaluation timer seconds
+input int               InpStatusSeconds       = 15;             // Minimum seconds between status writes
+
+enum ENUM_MM_ENTRY_MODE
+  {
+   MM_ENTRY_PULLBACK  = 0,   // EMA/ADX pullback and range reversion
+   MM_ENTRY_STRUCTURE = 1,   // Confirmed swing-structure breakout
+   MM_ENTRY_HYBRID    = 2    // Structure first, then pullback/reversion
+  };
+
+input group ".......... Time model"
+input ENUM_SK_SERVER_TZ InpServerTz            = SK_TZ_AUTO_LIVE; // Server time model; measure before live use
+input int               InpFixedGmtOffset      = 2;              // Fixed/tester GMT offset hours
+input bool              InpUseSessionFilter    = false;          // Restrict entries to UTC session window
+input int               InpSessionStartUtc     = 7;              // Session start hour UTC
+input int               InpSessionEndUtc       = 20;             // Session end hour UTC (exclusive)
+input int               InpNoEntryBeforeEnd    = 15;             // No entries in last N session minutes (-1=off)
+input ENUM_MM_ENTRY_MODE InpEntryMode           = MM_ENTRY_PULLBACK; // Entry model
+
+enum ENUM_MM_SIGNAL
+  {
+   MM_SIGNAL_NONE  = 0,
+   MM_SIGNAL_BUY   = 1,
+   MM_SIGNAL_SELL  = -1
+  };
+
+struct MMControl
+  {
+   bool     loaded;
+   bool     enabled;
+   bool     kill_switch;
+   double   risk_multiplier;
+   bool     news_block;
+   int      max_positions;
+   string   ai_bias;
+   string   symbols;
+  };
+
+struct MMSnapshot
+  {
+   bool     valid;
+   double   close1;
+   double   close2;
+   double   ema_fast1;
+   double   ema_fast2;
+   double   ema_slow1;
+   double   atr;
+   double   atr_ratio;
+   double   adx;
+   double   rsi;
+   double   band_middle;
+   double   band_upper;
+   double   band_lower;
+  };
+
+struct MMSignal
+  {
+   int      direction;
+   bool     mean_reversion;
+   bool     structure_breakout;
+   double   structure_stop;
+   double   regime_multiplier;
+   string   reason;
+  };
+
+CSkClock      g_clock;
+CSkPropGuard  g_guard;
+CSkTrader     g_traders[MM_MAX_SYMBOLS];
+CSkNewBar     g_bars[MM_MAX_SYMBOLS];
+string        g_symbols[MM_MAX_SYMBOLS];
+int           g_ema_fast[MM_MAX_SYMBOLS];
+int           g_ema_slow[MM_MAX_SYMBOLS];
+int           g_atr[MM_MAX_SYMBOLS];
+int           g_adx[MM_MAX_SYMBOLS];
+int           g_rsi[MM_MAX_SYMBOLS];
+int           g_bands[MM_MAX_SYMBOLS];
+datetime      g_next_entry_allowed[MM_MAX_SYMBOLS];
+int           g_symbol_count = 0;
+string        g_symbols_key = "";
+datetime      g_last_control_read = 0;
+datetime      g_last_status_write = 0;
+MMControl     g_control;
+
+//+------------------------------------------------------------------+
+void ResetControl(MMControl &control)
+  {
+   control.loaded          = false;
+   control.enabled         = InpEnableTrading;
+   control.kill_switch     = false;
+   control.risk_multiplier = 1.0;
+   control.news_block      = false;
+   control.max_positions   = InpMaxPositions;
+   control.ai_bias         = "neutral";
+   control.symbols         = InpSymbols;
+  }
+
+//+------------------------------------------------------------------+
+void ResetSlot(const int index)
+  {
+   g_symbols[index]  = "";
+   g_ema_fast[index] = INVALID_HANDLE;
+   g_ema_slow[index] = INVALID_HANDLE;
+   g_atr[index]      = INVALID_HANDLE;
+   g_adx[index]      = INVALID_HANDLE;
+   g_rsi[index]      = INVALID_HANDLE;
+   g_bands[index]    = INVALID_HANDLE;
+   g_next_entry_allowed[index] = 0;
+  }
+
+//+------------------------------------------------------------------+
+void ReleaseSlot(const int index)
+  {
+   int handles[];
+   ArrayResize(handles, 6);
+   handles[0] = g_ema_fast[index];
+   handles[1] = g_ema_slow[index];
+   handles[2] = g_atr[index];
+   handles[3] = g_adx[index];
+   handles[4] = g_rsi[index];
+   handles[5] = g_bands[index];
+   for(int i = 0; i < 6; i++)
+      if(handles[i] != INVALID_HANDLE)
+         IndicatorRelease(handles[i]);
+   ResetSlot(index);
+  }
+
+//+------------------------------------------------------------------+
+void ReleaseAllSymbols()
+  {
+   for(int i = 0; i < MM_MAX_SYMBOLS; i++)
+      ReleaseSlot(i);
+   g_symbol_count = 0;
+   g_symbols_key  = "";
+  }
+
+//+------------------------------------------------------------------+
+bool CopyValue(const int handle, const int buffer, const int shift, double &value)
+  {
+   value = 0.0;
+   if(handle == INVALID_HANDLE || BarsCalculated(handle) < shift + 2)
+      return false;
+   double data[];
+   ArraySetAsSeries(data, true);
+   if(CopyBuffer(handle, buffer, shift, 1, data) != 1)
+      return false;
+   value = data[0];
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+bool AtrRatio(const int handle, double &atr, double &ratio)
+  {
+   atr   = 0.0;
+   ratio = 1.0;
+   int count = MathMax(5, InpAtrLookback);
+   if(handle == INVALID_HANDLE || BarsCalculated(handle) < count + 2)
+      return false;
+   double data[];
+   ArraySetAsSeries(data, true);
+   if(CopyBuffer(handle, 0, 1, count, data) != count)
+      return false;
+   atr = data[0];
+   double sum = 0.0;
+   for(int i = 0; i < count; i++)
+      sum += data[i];
+   double average = sum / count;
+   if(average <= 0.0)
+      return false;
+   ratio = atr / average;
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+bool ReadSnapshot(const int index, MMSnapshot &snapshot)
+  {
+   snapshot.valid = false;
+   string symbol = g_symbols[index];
+   if(symbol == "")
+      return false;
+   snapshot.close1 = iClose(symbol, InpTimeframe, 1);
+   snapshot.close2 = iClose(symbol, InpTimeframe, 2);
+   if(snapshot.close1 <= 0.0 || snapshot.close2 <= 0.0)
+      return false;
+   if(!CopyValue(g_ema_fast[index], 0, 1, snapshot.ema_fast1)) return false;
+   if(!CopyValue(g_ema_fast[index], 0, 2, snapshot.ema_fast2)) return false;
+   if(!CopyValue(g_ema_slow[index], 0, 1, snapshot.ema_slow1)) return false;
+   if(!AtrRatio(g_atr[index], snapshot.atr, snapshot.atr_ratio)) return false;
+   if(!CopyValue(g_adx[index], 0, 1, snapshot.adx)) return false;
+   if(!CopyValue(g_rsi[index], 0, 1, snapshot.rsi)) return false;
+   if(!CopyValue(g_bands[index], 0, 1, snapshot.band_middle)) return false;
+   if(!CopyValue(g_bands[index], 1, 1, snapshot.band_upper)) return false;
+   if(!CopyValue(g_bands[index], 2, 1, snapshot.band_lower)) return false;
+   snapshot.valid = (snapshot.atr > 0.0);
+   return snapshot.valid;
+  }
+
+//+------------------------------------------------------------------+
+bool AddSymbol(const string symbol)
+  {
+   if(g_symbol_count >= MM_MAX_SYMBOLS)
+     {
+      PrintFormat("[INIT] Symbol limit reached, skipped %s", symbol);
+      return false;
+     }
+   if(!SymbolSelect(symbol, true))
+     {
+      PrintFormat("[INIT] Symbol not available in Market Watch: %s", symbol);
+      return false;
+     }
+   int index = g_symbol_count;
+   ResetSlot(index);
+   g_symbols[index] = symbol;
+   if(!g_traders[index].Init(symbol, InpMagic, (ulong)InpDeviationPts))
+      return false;
+
+   g_ema_fast[index] = iMA(symbol, InpTimeframe, InpEmaFast, 0, MODE_EMA, PRICE_CLOSE);
+   g_ema_slow[index] = iMA(symbol, InpTimeframe, InpEmaSlow, 0, MODE_EMA, PRICE_CLOSE);
+   g_atr[index]      = iATR(symbol, InpTimeframe, InpAtrPeriod);
+   g_adx[index]      = iADX(symbol, InpTimeframe, InpAdxPeriod);
+   g_rsi[index]      = iRSI(symbol, InpTimeframe, InpRsiPeriod, PRICE_CLOSE);
+   g_bands[index]    = iBands(symbol, InpTimeframe, InpBandsPeriod, 0, InpBandsDeviation, PRICE_CLOSE);
+
+   if(g_ema_fast[index] == INVALID_HANDLE || g_ema_slow[index] == INVALID_HANDLE ||
+      g_atr[index] == INVALID_HANDLE || g_adx[index] == INVALID_HANDLE ||
+      g_rsi[index] == INVALID_HANDLE || g_bands[index] == INVALID_HANDLE)
+     {
+      PrintFormat("[INIT] Indicator handle creation failed for %s, error %d", symbol, GetLastError());
+      ReleaseSlot(index);
+      return false;
+     }
+   g_bars[index].Init(symbol, InpTimeframe);
+   g_symbol_count++;
+   PrintFormat("[INIT] Added %s", symbol);
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+void ConfigureSymbols(const string rawList)
+  {
+   string normalized = rawList;
+   StringReplace(normalized, "|", ",");
+   if(normalized == g_symbols_key)
+      return;
+   ReleaseAllSymbols();
+   string parts[];
+   int count = StringSplit(normalized, ',', parts);
+   for(int i = 0; i < count && g_symbol_count < MM_MAX_SYMBOLS; i++)
+     {
+      string symbol = parts[i];
+      StringTrimLeft(symbol);
+      StringTrimRight(symbol);
+      if(symbol != "")
+         AddSymbol(symbol);
+     }
+   g_symbols_key = normalized;
+   if(g_symbol_count == 0)
+      Print("[INIT] No configured symbols are available; EA will supervise but cannot trade");
+  }
+
+//+------------------------------------------------------------------+
+void ApplyControlPair(MMControl &control, const string key, const string value)
+  {
+   if(key == "enabled")
+      control.enabled = (value == "1" || value == "true");
+   else if(key == "kill_switch")
+      control.kill_switch = (value == "1" || value == "true");
+   else if(key == "risk_multiplier")
+      control.risk_multiplier = MathMax(0.0, MathMin(1.0, StringToDouble(value)));
+   else if(key == "news_block")
+      control.news_block = (value == "1" || value == "true");
+   else if(key == "max_positions")
+      control.max_positions = (int)MathMax(0, StringToInteger(value));
+   else if(key == "ai_bias")
+      control.ai_bias = value;
+   else if(key == "symbols" && value != "")
+      control.symbols = value;
+  }
+
+//+------------------------------------------------------------------+
+MMControl ReadControl()
+  {
+   MMControl control;
+   ResetControl(control);
+   if(!InpUseControlFile)
+      return control;
+   ResetLastError();
+   int handle = FileOpen(InpControlFile, FILE_READ | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ',');
+   if(handle == INVALID_HANDLE)
+      return control;
+   control.loaded = true;
+   while(!FileIsEnding(handle))
+     {
+      string key = FileReadString(handle);
+      string value = FileReadString(handle);
+      StringTrimLeft(key);
+      StringTrimRight(key);
+      StringTrimLeft(value);
+      StringTrimRight(value);
+      if(key != "")
+         ApplyControlPair(control, key, value);
+     }
+   FileClose(handle);
+   return control;
+  }
+
+//+------------------------------------------------------------------+
+int TotalPositions()
+  {
+   int total = 0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         total++;
+     }
+   return total;
+  }
+
+//+------------------------------------------------------------------+
+double TotalFloatingProfit()
+  {
+   double profit = 0.0;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket != 0 && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+         profit += PositionGetDouble(POSITION_PROFIT);
+     }
+   return profit;
+  }
+
+//+------------------------------------------------------------------+
+bool SpreadAcceptable(const string symbol, const double atr)
+  {
+   long spread = SymbolInfoInteger(symbol, SYMBOL_SPREAD);
+   if(InpMaxSpreadPoints > 0 && spread > InpMaxSpreadPoints)
+     {
+      PrintFormat("[SKIP] %s spread %I64d exceeds maximum %d", symbol, spread, InpMaxSpreadPoints);
+      return false;
+     }
+   if(InpMaxSpreadAtrFraction > 0.0 && atr > 0.0)
+     {
+      double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+      double spread_price = spread * point;
+      if(spread_price > atr * InpMaxSpreadAtrFraction)
+        {
+         PrintFormat("[SKIP] %s spread %.5f exceeds %.2f of ATR %.5f", symbol, spread_price, InpMaxSpreadAtrFraction, atr);
+         return false;
+        }
+     }
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+bool EvaluateStructureBreakout(const int index, const MMSnapshot &snapshot, MMSignal &signal)
+  {
+   SkSwing swings[];
+   if(SkRecentSwings(g_symbols[index], InpTimeframe, InpSwingK, InpSwingLookback, swings, 3) < 3)
+      return false;
+   SkSwing newest = swings[0];
+   SkSwing middle = swings[1];
+   SkSwing oldest = swings[2];
+   double point = SymbolInfoDouble(g_symbols[index], SYMBOL_POINT);
+   double buffer = InpEntryBufferPoints * point;
+
+   if(oldest.type == -1 && middle.type == 1 && newest.type == -1 &&
+      newest.price > oldest.price && newest.price < middle.price)
+     {
+      double level = middle.price + buffer;
+      if(snapshot.close1 > level && snapshot.close2 <= level)
+        {
+         signal.direction          = MM_SIGNAL_BUY;
+         signal.structure_breakout = true;
+         signal.structure_stop     = newest.price - InpStopBufferPoints * point;
+         signal.reason             = "confirmed higher-low structure breakout";
+         return true;
+        }
+     }
+   if(oldest.type == 1 && middle.type == -1 && newest.type == 1 &&
+      newest.price < oldest.price && newest.price > middle.price)
+     {
+      double level = middle.price - buffer;
+      if(snapshot.close1 < level && snapshot.close2 >= level)
+        {
+         signal.direction          = MM_SIGNAL_SELL;
+         signal.structure_breakout = true;
+         signal.structure_stop     = newest.price + InpStopBufferPoints * point;
+         signal.reason             = "confirmed lower-high structure breakout";
+         return true;
+        }
+     }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+MMSignal EvaluateSignal(const int index, const MMSnapshot &snapshot)
+  {
+   MMSignal signal;
+   signal.direction          = MM_SIGNAL_NONE;
+   signal.mean_reversion     = false;
+   signal.structure_breakout = false;
+   signal.structure_stop     = 0.0;
+   signal.regime_multiplier  = 1.0;
+   signal.reason             = "no setup";
+
+   if(snapshot.atr_ratio >= InpBlockAtAtrRatio)
+     {
+      signal.regime_multiplier = 0.0;
+      signal.reason = "extreme volatility block";
+      return signal;
+     }
+   if(snapshot.atr_ratio >= InpReduceAtAtrRatio)
+      signal.regime_multiplier = InpReducedRiskFactor;
+   else if(snapshot.atr_ratio < 0.75)
+      signal.regime_multiplier = InpCalmRiskFactor;
+
+   if((InpEntryMode == MM_ENTRY_STRUCTURE || InpEntryMode == MM_ENTRY_HYBRID) &&
+      EvaluateStructureBreakout(index, snapshot, signal))
+      return signal;
+   if(InpEntryMode == MM_ENTRY_STRUCTURE)
+      return signal;
+
+   bool trend_up   = snapshot.ema_fast1 > snapshot.ema_slow1 && snapshot.close1 > snapshot.ema_fast1;
+   bool trend_down = snapshot.ema_fast1 < snapshot.ema_slow1 && snapshot.close1 < snapshot.ema_fast1;
+   bool adx_trend  = snapshot.adx >= InpAdxTrendMin;
+   bool adx_range  = snapshot.adx <= InpAdxRangeMax;
+
+   if(InpAllowTrend && adx_trend)
+     {
+      bool buy_reclaim  = trend_up && snapshot.close2 <= snapshot.ema_fast2 && snapshot.close1 > snapshot.ema_fast1;
+      bool sell_reclaim = trend_down && snapshot.close2 >= snapshot.ema_fast2 && snapshot.close1 < snapshot.ema_fast1;
+      if(buy_reclaim)
+        {
+         signal.direction = MM_SIGNAL_BUY;
+         signal.reason = "trend pullback buy reclaim";
+         return signal;
+        }
+      if(sell_reclaim)
+        {
+         signal.direction = MM_SIGNAL_SELL;
+         signal.reason = "trend pullback sell reclaim";
+         return signal;
+        }
+     }
+
+   if(InpAllowMeanReversion && adx_range)
+     {
+      if(snapshot.close1 < snapshot.band_lower && snapshot.rsi <= 32.0)
+        {
+         signal.direction      = MM_SIGNAL_BUY;
+         signal.mean_reversion = true;
+         signal.reason         = "range lower-band buy reversion";
+         return signal;
+        }
+      if(snapshot.close1 > snapshot.band_upper && snapshot.rsi >= 68.0)
+        {
+         signal.direction      = MM_SIGNAL_SELL;
+         signal.mean_reversion = true;
+         signal.reason         = "range upper-band sell reversion";
+         return signal;
+        }
+     }
+   return signal;
+  }
+
+//+------------------------------------------------------------------+
+bool BiasAllows(const MMControl &control, const int direction)
+  {
+   if(control.ai_bias == "blocked")
+      return false;
+   if(control.ai_bias == "long_only" && direction != MM_SIGNAL_BUY)
+      return false;
+   if(control.ai_bias == "short_only" && direction != MM_SIGNAL_SELL)
+      return false;
+   return true;
+  }
+
+//+------------------------------------------------------------------+
+bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signal, const MMControl &control)
+  {
+   if(signal.direction == MM_SIGNAL_NONE || signal.regime_multiplier <= 0.0)
+      return false;
+   if(!BiasAllows(control, signal.direction))
+     {
+      PrintFormat("[SKIP] %s AI bias %s blocks %s", g_symbols[index], control.ai_bias,
+                  signal.direction == MM_SIGNAL_BUY ? "buy" : "sell");
+      return false;
+     }
+   if(g_traders[index].Count() > 0 || TotalPositions() >= control.max_positions)
+      return false;
+   if(TimeCurrent() < g_next_entry_allowed[index])
+      return false;
+   if(!SpreadAcceptable(g_symbols[index], snapshot.atr))
+      return false;
+   if(InpUseSessionFilter && !SkInWindow(SkMinuteOfDay(g_clock.UtcNow()), InpSessionStartUtc * 60, InpSessionEndUtc * 60))
+      return false;
+
+   int left = SkMinutesToSessionEnd(g_symbols[index], TimeCurrent());
+   if(left < 0)
+     {
+      PrintFormat("[SKIP] %s market is closed", g_symbols[index]);
+      g_next_entry_allowed[index] = TimeCurrent() + InpEntryCooldownMinutes * 60;
+      return false;
+     }
+   if(InpNoEntryBeforeEnd >= 0 && left <= InpNoEntryBeforeEnd)
+     {
+      PrintFormat("[SKIP] %s too close to session end", g_symbols[index]);
+      return false;
+     }
+
+   MqlTick tick;
+   if(!SymbolInfoTick(g_symbols[index], tick))
+      return false;
+   ENUM_ORDER_TYPE type = signal.direction == MM_SIGNAL_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
+   double entry = type == ORDER_TYPE_BUY ? tick.ask : tick.bid;
+   double stopDistance  = snapshot.atr * InpAtrStopMult;
+   double trendTargetDistance = snapshot.atr * InpAtrTargetMult;
+   double stop = 0.0;
+   double target = 0.0;
+
+   if(signal.structure_breakout)
+     {
+      stop = signal.structure_stop;
+      double structuralDistance = type == ORDER_TYPE_BUY ? entry - stop : stop - entry;
+      double point = SymbolInfoDouble(g_symbols[index], SYMBOL_POINT);
+      if(structuralDistance <= 2.0 * point)
+         return false;
+      if(InpMaxStructureStopAtr > 0.0 && structuralDistance > snapshot.atr * InpMaxStructureStopAtr)
+        {
+         PrintFormat("[SKIP] %s structure stop %.5f exceeds %.2f ATR", g_symbols[index], structuralDistance, InpMaxStructureStopAtr);
+         return false;
+        }
+      target = type == ORDER_TYPE_BUY ? entry + structuralDistance * InpBreakoutRewardRisk
+                                      : entry - structuralDistance * InpBreakoutRewardRisk;
+     }
+   else if(type == ORDER_TYPE_BUY)
+     {
+      stop = entry - stopDistance;
+      target = signal.mean_reversion ? snapshot.band_middle : entry + trendTargetDistance;
+     }
+   else
+     {
+      stop = entry + stopDistance;
+      target = signal.mean_reversion ? snapshot.band_middle : entry - trendTargetDistance;
+     }
+   stop   = SkNormalizePrice(g_symbols[index], stop);
+   target = SkNormalizePrice(g_symbols[index], target);
+
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double wantedRisk = balance * InpRiskPercent / 100.0;
+   wantedRisk *= control.risk_multiplier * signal.regime_multiplier;
+   double budget = g_guard.RiskBudget(wantedRisk, InpMagic);
+   if(budget <= 0.0)
+     {
+      PrintFormat("[RISK] %s no remaining risk budget", g_symbols[index]);
+      return false;
+     }
+
+   double lots = SkLotsForRisk(g_symbols[index], type, entry, stop, budget, InpCommissionPerLot);
+   if(lots <= 0.0)
+      return false;
+   if(!SkMarginOk(g_symbols[index], type, lots, entry, InpMarginUse))
+     {
+      PrintFormat("[RISK] %s margin check failed", g_symbols[index]);
+      return false;
+     }
+
+   PrintFormat("[ENTRY] %s %s lots %.2f | %s | risk %.2f | ATRx %.2f | regime x%.2f",
+               g_symbols[index], type == ORDER_TYPE_BUY ? "BUY" : "SELL", lots, signal.reason,
+               budget, snapshot.atr_ratio, control.risk_multiplier * signal.regime_multiplier);
+   bool opened = g_traders[index].Market(type, lots, stop, target, InpOrderComment);
+   if(!opened)
+      g_next_entry_allowed[index] = TimeCurrent() + MathMax(1, InpEntryCooldownMinutes) * 60;
+   return opened;
+  }
+
+//+------------------------------------------------------------------+
+void ManageTrailing(const int index, const MMSnapshot &snapshot)
+  {
+   if(InpTrailTriggerAtr <= 0.0 || InpTrailDistanceAtr <= 0.0)
+      return;
+   string symbol = g_symbols[index];
+   if(SkMinutesToSessionEnd(symbol, TimeCurrent()) < 0)
+      return;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != symbol)
+         continue;
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double current = PositionGetDouble(POSITION_PRICE_CURRENT);
+      if(buy && current >= open + snapshot.atr * InpTrailTriggerAtr)
+         g_traders[index].ImproveStop(ticket, current - snapshot.atr * InpTrailDistanceAtr);
+      if(!buy && current <= open - snapshot.atr * InpTrailTriggerAtr)
+         g_traders[index].ImproveStop(ticket, current + snapshot.atr * InpTrailDistanceAtr);
+     }
+  }
+
+//+------------------------------------------------------------------+
+bool EnforceGuards(const MMControl &control)
+  {
+   g_guard.Update();
+   if(control.kill_switch || control.news_block)
+     {
+      for(int i = 0; i < g_symbol_count; i++)
+         if(g_symbols[i] != "")
+            g_traders[i].CloseAll(control.kill_switch ? "dashboard kill switch" : "AI news block");
+      return false;
+     }
+   if(g_guard.ShieldHit())
+      for(int i = 0; i < g_symbol_count; i++)
+         if(g_symbols[i] != "")
+            g_traders[i].CloseAll("floating-loss shield");
+   if(g_guard.Halted())
+     {
+      for(int i = 0; i < g_symbol_count; i++)
+         if(g_symbols[i] != "")
+            g_traders[i].CloseAll("account loss limit");
+      return false;
+     }
+   return control.enabled;
+  }
+
+//+------------------------------------------------------------------+
+void EvaluateAll(const MMControl &control)
+  {
+   for(int i = 0; i < g_symbol_count; i++)
+     {
+      if(g_symbols[i] == "")
+         continue;
+      MMSnapshot snapshot;
+      if(!ReadSnapshot(i, snapshot))
+         continue;
+      ManageTrailing(i, snapshot);
+      if(!control.enabled || control.news_block || control.kill_switch)
+         continue;
+      if(!g_bars[i].IsNew())
+         continue;
+      MMSignal signal = EvaluateSignal(i, snapshot);
+      if(signal.direction != MM_SIGNAL_NONE)
+         TryEnter(i, snapshot, signal, control);
+     }
+  }
+
+//+------------------------------------------------------------------+
+void WriteStatus(const MMControl &control)
+  {
+   if(!InpWriteStatusFile)
+      return;
+   datetime now = TimeCurrent();
+   if(g_last_status_write != 0 && now - g_last_status_write < MathMax(1, InpStatusSeconds))
+      return;
+   int handle = FileOpen(InpStatusFile, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+   if(handle == INVALID_HANDLE)
+      return;
+   g_last_status_write = now;
+   string json = StringFormat(
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\"}",
+      TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
+      AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
+      control.enabled ? "true" : "false",
+      control.kill_switch ? "true" : "false",
+      g_guard.Halted() ? "true" : "false",
+      control.loaded ? "true" : "false",
+      AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
+      TotalFloatingProfit(), TotalPositions(), g_symbols_key,
+      control.risk_multiplier, control.ai_bias);
+   FileWriteString(handle, json);
+   FileClose(handle);
+  }
+
+//+------------------------------------------------------------------+
+int OnInit()
+  {
+   if(InpRiskPercent <= 0.0 || InpRiskPercent > 5.0)
+     {
+      Print("[INIT] InpRiskPercent must be in (0, 5]");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpEmaFast < 2 || InpEmaSlow <= InpEmaFast || InpAtrPeriod < 2 || InpAdxPeriod < 2 || InpRsiPeriod < 2)
+     {
+      Print("[INIT] Invalid indicator periods");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpMarginUse <= 0.0 || InpMarginUse > 1.0 || InpMaxPositions < 1 || InpMaxPositions > MM_MAX_SYMBOLS)
+     {
+      Print("[INIT] Invalid margin or position inputs");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpSwingK < 1 || InpSwingLookback < 2 * InpSwingK + 2 || InpBreakoutRewardRisk <= 0.0)
+     {
+      Print("[INIT] Invalid structure breakout inputs");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+
+   for(int i = 0; i < MM_MAX_SYMBOLS; i++)
+      ResetSlot(i);
+   ResetControl(g_control);
+   g_clock.Init(InpServerTz, InpFixedGmtOffset);
+
+   double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   double dailyLimit = balance * InpMaxDailyLossPercent / 100.0;
+   double maxLoss = balance * InpMaxDrawdownPercent / 100.0;
+   float floatShield = (float)(balance * InpFloatShieldPercent / 100.0);
+   if(!g_guard.Init(GetPointer(g_clock), InpMagic, 0.0, dailyLimit, SK_DAY_BASIS_EQUITY,
+                    SK_ZONE_UTC, 0, 0, maxLoss, floatShield, 0.0))
+      return INIT_FAILED;
+
+   ConfigureSymbols(InpSymbols);
+   if(!EventSetTimer(MathMax(1, InpTimerSeconds)))
+      Print("[INIT] Timer unavailable; control and multi-symbol evaluation depend on chart ticks");
+   PrintFormat("[INIT] Money More EA initialized | symbols %d | trading fallback %s | daily guard %.2f | max guard %.2f",
+               g_symbol_count, InpEnableTrading ? "on" : "off", dailyLimit, maxLoss);
+   return INIT_SUCCEEDED;
+  }
+
+//+------------------------------------------------------------------+
+void OnDeinit(const int reason)
+  {
+   EventKillTimer();
+   ReleaseAllSymbols();
+  }
+
+//+------------------------------------------------------------------+
+void OnTimer()
+  {
+   g_control = ReadControl();
+   ConfigureSymbols(g_control.symbols);
+   EnforceGuards(g_control);
+   EvaluateAll(g_control);
+   WriteStatus(g_control);
+  }
+
+//+------------------------------------------------------------------+
+void OnTick()
+  {
+   if(!EnforceGuards(g_control))
+     {
+      WriteStatus(g_control);
+      return;
+     }
+   EvaluateAll(g_control);
+   WriteStatus(g_control);
+  }
+//+------------------------------------------------------------------+

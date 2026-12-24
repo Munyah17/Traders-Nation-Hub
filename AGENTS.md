@@ -110,6 +110,14 @@ Backtest rules:
 - Do not place, modify, close, or delete live orders unless the user explicitly requested that exact operation for that account. Prefer demo or paper validation.
 - If MetaTrader MCP is configured later, keep dangerous shell operations disabled and do not expose order tools to an agent that only needs testing or compilation.
 
+## Git workflow
+
+The GitHub remote is `https://github.com/Munyah17/Traders-Nation-Hub.git` (branch `main`).
+
+- Always commit and push updates after verifying them: run the build/lint checks first, then commit and push to `origin main` in the same session.
+- Do not commit machine-local AI tooling directories, `backend/data/` (DPAPI credential store), runtime state, or build artifacts — see `.gitignore`.
+- No git identity is configured globally. Use per-commit identity flags (`git -c user.name="Munyah17" -c user.email="Munyah17@users.noreply.github.com" commit ...`) unless the user says otherwise.
+
 ## Verification commands
 
 React app:

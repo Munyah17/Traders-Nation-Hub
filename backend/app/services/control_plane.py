@@ -38,6 +38,8 @@ def write_control_file(
     max_positions: int,
     ai_bias: str,
     symbols: list[str],
+    risk_percent: float | None = None,
+    max_spread_points: int | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
 ) -> Path:
@@ -52,6 +54,10 @@ def write_control_file(
         ("ai_bias", ai_bias.replace(",", " ").replace("\n", " ")[:40]),
         ("symbols", "|".join(s.replace("|", " ").strip() for s in symbols if s.strip())),
     ]
+    if risk_percent is not None:
+        values.append(("risk_percent", f"{max(0.0, min(5.0, risk_percent)):.2f}"))
+    if max_spread_points is not None:
+        values.append(("max_spread_points", str(max(0, max_spread_points))))
     content = "".join(f"{key},{value}\n" for key, value in values)
     target = control_path(name, root)
     fd, temp_name = tempfile.mkstemp(prefix=target.name, dir=root)
@@ -65,8 +71,8 @@ def write_control_file(
     return target
 
 
-def read_status_file(name: str = STATUS_FILE_NAME) -> dict:
-    target = status_path(name)
+def read_status_file(name: str = STATUS_FILE_NAME, root: Path | None = None) -> dict:
+    target = status_path(name, root)
     if not target.is_file():
         return {"available": False, "path": str(target), "message": "EA status file not found"}
     try:

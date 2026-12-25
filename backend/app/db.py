@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS bots (
     max_drawdown_percent REAL NOT NULL DEFAULT 6.0,
     max_positions INTEGER NOT NULL DEFAULT 2,
     max_spread_points INTEGER NOT NULL DEFAULT 350,
+    magic INTEGER NOT NULL DEFAULT 90241001,
     control_file TEXT NOT NULL DEFAULT 'MoneyMore_control.csv',
     status_file TEXT NOT NULL DEFAULT 'MoneyMore_status.json',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -109,6 +110,9 @@ def connect() -> sqlite3.Connection:
 def init_db() -> None:
     with closing(connect()) as conn:
         conn.executescript(SCHEMA)
+        bot_columns = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
+        if "magic" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN magic INTEGER NOT NULL DEFAULT 90241001")
         conn.commit()
 
 

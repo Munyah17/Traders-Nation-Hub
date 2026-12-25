@@ -46,6 +46,7 @@ class BotIn(BaseModel):
     max_drawdown_percent: float = 6.0
     max_positions: int = 2
     max_spread_points: int = 350
+    magic: int | None = None
 
 
 class BotPatch(BaseModel):
@@ -61,6 +62,7 @@ class BotPatch(BaseModel):
     max_drawdown_percent: float | None = None
     max_positions: int | None = None
     max_spread_points: int | None = None
+    magic: int | None = None
 
 
 class AnalyzeRequest(BaseModel):

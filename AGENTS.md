@@ -16,6 +16,10 @@ This repository contains both the Vite/React app and MetaTrader 5 MQL5 source co
 
 Keep MQL5 source in this repository. Do not treat the terminal's copy as the primary source of truth.
 
+## Product objective
+
+The primary product goal is automated MetaTrader 5 trading supervised by the dashboard. Machine learning, candlestick analysis, macro data, and backtesting are means to improve the EA's automated entries, bias, and risk control—not separate research ends. Keep the EA deterministic and hard-limited, validate changes out-of-sample before enabling them by default, and never present unverified results as proof that the bot will make money.
+
 ## Verified local MetaTrader 5 environment
 
 - MetaEditor: `C:\Program Files\MetaTrader 5\MetaEditor64.exe`
@@ -109,6 +113,16 @@ Backtest rules:
 - Never print or commit account credentials, investor passwords, API keys, or authentication tokens.
 - Do not place, modify, close, or delete live orders unless the user explicitly requested that exact operation for that account. Prefer demo or paper validation.
 - If MetaTrader MCP is configured later, keep dangerous shell operations disabled and do not expose order tools to an agent that only needs testing or compilation.
+
+## AI assistant skills
+
+This workspace intentionally uses a small curated skill set. Do not bulk-install hundreds of third-party skills into the project; doing so previously put more than 2,000 skill files under `.agents/skills` and made sessions slow. The active local copies live in ignored directories:
+
+- `.agents/skills/`: trading, position-sizing, backtest, market-data, and UI skills required by existing cross-tool symlinks.
+- `.devin/skills/`: six curated project skills for MQL5, MetaTrader validation, backtesting, ML pipelines, forex context, and candle/time-series correctness.
+- `.agents/skills-archive/`: inactive local archive of the former bulk installation; do not load it as project skills.
+
+`.devin/config.json` disables unrelated Claude/Codex/Kiro/Windsurf/Copilot imports for this repository while keeping standard `AGENTS.md` rules. Keep skill usage selective and relevant to the user's prompt.
 
 ## Git workflow
 

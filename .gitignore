@@ -62,3 +62,6 @@ data/
 # Stray shell artifacts
 NUL
 nul
+
+# Local curated third-party skill copies (kept out of git; .devin/config.json remains shared)
+.devin/skills/

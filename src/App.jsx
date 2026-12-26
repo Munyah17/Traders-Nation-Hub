@@ -1194,7 +1194,7 @@ function App() {
                         <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
                         <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>
                         <span>Positions <strong>{bot.max_positions}</strong></span>
-                        <span>Max hold <strong>{bot.max_position_hold_hours || 'off'}h</strong></span>
+                        <span>Max hold <strong>{`${bot.max_position_hold_hours ?? 4320}h`}</strong></span>
                       </div>
                     </div>
                     <div className="bot-actions">
@@ -1224,7 +1224,7 @@ function App() {
                 <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
               </div>
               <div className="form-row">
-                <Field label="Strategy Mode" hint="Scalp and swing are selected by combining this mode with the signal timeframe and maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => setBotForm({ ...botForm, strategy_mode: e.target.value })}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
+                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => setBotForm({ ...botForm, strategy_mode: e.target.value })}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
               </div>
               <div className="form-row">
                 <Field label="Risk per Trade %"><input name="risk-per-trade" type="number" step="0.1" min="0.1" max="2" inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
@@ -1235,7 +1235,7 @@ function App() {
                 <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
               </div>
               <div className="form-row">
-                <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; use 0 only to disable time exits."><input name="max-hold-hours" type="number" min="0" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => setBotForm({ ...botForm, max_position_hold_hours: e.target.value })} /></Field>
+                <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; time exits cannot be disabled."><input name="max-hold-hours" type="number" min="1" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => setBotForm({ ...botForm, max_position_hold_hours: e.target.value })} /></Field>
               </div>
               <button type="submit" className="primary" disabled={busy === 'create-bot'}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
             </form>

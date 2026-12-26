@@ -18,6 +18,7 @@
 input group ".......... Symbols and execution"
 input string            InpSymbols             = "XAUUSD";       // Symbols, comma separated; use exact broker names
 input ENUM_TIMEFRAMES   InpTimeframe           = PERIOD_M15;     // Signal timeframe
+input string            InpStrategyMode        = "adaptive";      // adaptive, scalp, or swing
 input bool              InpEnableTrading       = false;          // Fallback trading enabled if no control file exists
 input ulong             InpMagic               = 90241001;       // Magic number
 input int               InpDeviationPts        = 30;             // Max slippage in points
@@ -34,10 +35,10 @@ input int               InpMaxPositions        = 2;              // Maximum conc
 input int               InpMaxSpreadPoints     = 350;            // Maximum spread in points (0=off)
 input double            InpMaxSpreadAtrFraction = 0.12;          // Max spread as fraction of ATR (0=off)
 input bool              InpUseBreakEvenLock    = true;           // Lock break-even plus cost buffer after favorable ATR move
-input double            InpBreakEvenTriggerAtr = 0.80;           // Favorable move before break-even lock, in ATR
+input double            InpBreakEvenTriggerAtr = 1.20;           // Favorable move before break-even lock, in ATR
 input int               InpBreakEvenBufferPoints = 20;           // Break-even lock buffer in points
-input double            InpCatastrophicEquityFloorPercent = 50.0; // Last-resort equity floor, % of starting balance (0=off)
-input int               InpMaxPositionHoldHours = 4320;          // Maximum position age in hours; 4320=6 months, 0=off
+input double            InpCatastrophicEquityFloorPercent = 50.0; // Last-resort equity floor, % of starting balance
+input int               InpMaxPositionHoldHours = 4320;          // Maximum position age in hours; 4320=6 months hard cap
 
 input group ".......... Strategy"
 input int               InpEmaFast             = 21;             // Fast EMA period
@@ -98,6 +99,7 @@ input bool              InpUseSessionFilter    = false;          // Restrict ent
 input int               InpSessionStartUtc     = 7;              // Session start hour UTC
 input int               InpSessionEndUtc       = 20;             // Session end hour UTC (exclusive)
 input int               InpNoEntryBeforeEnd    = 15;             // No entries in last N session minutes (-1=off)
+input int               InpScalpFlattenBeforeEndMinutes = 5;       // Scalp/adaptive-intraday mode: flatten before session end (0=off)
 input ENUM_MM_ENTRY_MODE InpEntryMode           = MM_ENTRY_PULLBACK; // Entry model
 
 enum ENUM_MM_SIGNAL
@@ -118,6 +120,7 @@ struct MMControl
    string   ai_bias;
    string   symbols;
    string   timeframe;
+   string   strategy_mode;
    double   risk_percent;
    int      max_spread_points;
    int      max_position_hold_hours;
@@ -204,6 +207,7 @@ void ResetControl(MMControl &control)
    control.ai_bias         = "neutral";
    control.symbols         = InpSymbols;
    control.timeframe       = "";
+   control.strategy_mode    = "";
    control.risk_percent    = -1.0;
    control.max_spread_points = -1;
    control.max_position_hold_hours = -1;
@@ -398,6 +402,20 @@ ENUM_TIMEFRAMES EffectiveTimeframe(const MMControl &control)
   }
 
 //+------------------------------------------------------------------+
+bool ValidStrategyMode(const string mode)
+  {
+   return mode == "adaptive" || mode == "scalp" || mode == "swing";
+  }
+
+//+------------------------------------------------------------------+
+string EffectiveStrategyMode(const MMControl &control)
+  {
+   if(ValidStrategyMode(control.strategy_mode))
+      return control.strategy_mode;
+   return InpStrategyMode;
+  }
+
+//+------------------------------------------------------------------+
 void ConfigureSymbols(const string rawList, const ENUM_TIMEFRAMES timeframe)
   {
    string normalized = rawList;
@@ -440,12 +458,14 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.symbols = value;
    else if(key == "timeframe")
       control.timeframe = value;
+   else if(key == "strategy_mode")
+      control.strategy_mode = value;
    else if(key == "risk_percent")
       control.risk_percent = MathMax(0.0, MathMin(5.0, StringToDouble(value)));
    else if(key == "max_spread_points")
       control.max_spread_points = (int)MathMax(0, StringToInteger(value));
    else if(key == "max_position_hold_hours")
-      control.max_position_hold_hours = (int)MathMax(0, MathMin(4320, StringToInteger(value)));
+      control.max_position_hold_hours = (int)MathMax(1, MathMin(4320, StringToInteger(value)));
    else if(key == "control_version")
       control.control_version = StringToInteger(value);
    else if(key == "event_mode")
@@ -592,7 +612,7 @@ int EffectiveMaxPositions(const MMControl &control)
 int EffectiveMaxPositionHoldHours(const MMControl &control)
   {
    int hours = control.max_position_hold_hours >= 0 ? control.max_position_hold_hours : InpMaxPositionHoldHours;
-   return MathMin(hours, 4320);
+   return MathMax(1, MathMin(hours, 4320));
   }
 
 //+------------------------------------------------------------------+
@@ -993,6 +1013,22 @@ void ManageBreakEven(const int index, const MMSnapshot &snapshot)
   }
 
 //+------------------------------------------------------------------+
+void ManageSessionRisk(const int index, const MMControl &control)
+  {
+   string mode = EffectiveStrategyMode(control);
+   bool intraday = g_active_timeframe == PERIOD_M1 || g_active_timeframe == PERIOD_M5 ||
+                   g_active_timeframe == PERIOD_M15 || g_active_timeframe == PERIOD_M30;
+   bool flatten = mode == "scalp" || (mode == "adaptive" && intraday);
+   if(!flatten || InpScalpFlattenBeforeEndMinutes <= 0)
+      return;
+   if(g_traders[index].Count() == 0)
+      return;
+   int left = SkMinutesToSessionEnd(g_symbols[index], TimeCurrent());
+   if(left >= 0 && left <= InpScalpFlattenBeforeEndMinutes)
+      g_traders[index].CloseAll("scalp session-end flatten");
+  }
+
+//+------------------------------------------------------------------+
 void ManageTimeExits(const int index, const MMControl &control)
   {
    int max_hours = EffectiveMaxPositionHoldHours(control);
@@ -1091,10 +1127,11 @@ void EvaluateAll(const MMControl &control)
      {
       if(g_symbols[i] == "")
          continue;
+      ManageSessionRisk(i, control);
+      ManageTimeExits(i, control);
       MMSnapshot snapshot;
       if(!ReadSnapshot(i, snapshot))
          continue;
-      ManageTimeExits(i, control);
       ManageBreakEven(i, snapshot);
       ManageTrailing(i, snapshot);
       if(!control.enabled || control.news_block || control.kill_switch)
@@ -1120,7 +1157,7 @@ void WriteStatus(const MMControl &control)
       return;
    g_last_status_write = now;
    string json = StringFormat(
-      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"timeframe\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"catastrophic_halted\":%s,\"max_position_hold_hours\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"timeframe\":\"%s\",\"strategy_mode\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"catastrophic_halted\":%s,\"max_position_hold_hours\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
       TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
       AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
       control.enabled ? "true" : "false",
@@ -1128,7 +1165,7 @@ void WriteStatus(const MMControl &control)
       g_guard.Halted() ? "true" : "false",
       control.loaded ? "true" : "false",
       AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
-      TotalFloatingProfit(), TotalPositions(), g_symbols_key, EnumToString(g_active_timeframe),
+      TotalFloatingProfit(), TotalPositions(), g_symbols_key, EnumToString(g_active_timeframe), EffectiveStrategyMode(control),
       control.risk_multiplier, control.ai_bias, control.control_version,
       EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control),
       g_catastrophic_halted ? "true" : "false", EffectiveMaxPositionHoldHours(control),
@@ -1172,14 +1209,19 @@ int OnInit()
       Print("[INIT] Invalid break-even lock inputs");
       return INIT_PARAMETERS_INCORRECT;
      }
-   if(InpCatastrophicEquityFloorPercent < 0.0 || InpCatastrophicEquityFloorPercent > 90.0)
+   if(InpCatastrophicEquityFloorPercent < 1.0 || InpCatastrophicEquityFloorPercent > 90.0)
      {
-      Print("[INIT] InpCatastrophicEquityFloorPercent must be between 0 and 90");
+      Print("[INIT] InpCatastrophicEquityFloorPercent must be between 1 and 90");
       return INIT_PARAMETERS_INCORRECT;
      }
-   if(InpMaxPositionHoldHours < 0 || InpMaxPositionHoldHours > 4320)
+   if(InpMaxPositionHoldHours < 1 || InpMaxPositionHoldHours > 4320)
      {
-      Print("[INIT] InpMaxPositionHoldHours must be between 0 and 4320 (6 months)");
+      Print("[INIT] InpMaxPositionHoldHours must be between 1 and 4320 (6 months)");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(!ValidStrategyMode(InpStrategyMode) || InpScalpFlattenBeforeEndMinutes < 0 || InpScalpFlattenBeforeEndMinutes > 120)
+     {
+      Print("[INIT] Strategy mode must be adaptive, scalp, or swing; scalp flatten must be 0..120 minutes");
       return INIT_PARAMETERS_INCORRECT;
      }
 

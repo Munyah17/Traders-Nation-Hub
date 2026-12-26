@@ -64,6 +64,7 @@ def write_control_file(
     max_spread_points: int | None = None,
     max_position_hold_hours: int | None = None,
     timeframe: str | None = None,
+    strategy_mode: str | None = None,
     event_fields: dict | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
@@ -88,9 +89,11 @@ def write_control_file(
     if max_spread_points is not None:
         values.append(("max_spread_points", str(max(0, max_spread_points))))
     if max_position_hold_hours is not None:
-        values.append(("max_position_hold_hours", str(max(0, min(4320, max_position_hold_hours)))))
+        values.append(("max_position_hold_hours", str(max(1, min(4320, max_position_hold_hours)))))
     if timeframe:
         values.append(("timeframe", timeframe.upper()))
+    if strategy_mode:
+        values.append(("strategy_mode", strategy_mode.lower()))
     if event_fields:
         for key in (
             "event_mode", "event_key", "event_title", "event_type", "event_pre_start_utc",
@@ -170,6 +173,7 @@ def write_bot_control(
         max_spread_points=int(max_spread) if max_spread is not None else None,
         max_position_hold_hours=int(max_hold_hours) if max_hold_hours is not None else None,
         timeframe=bot.get("timeframe"),
+        strategy_mode=bot.get("strategy_mode"),
         event_fields=event_fields,
         name=bot.get("control_file") or CONTROL_FILE_NAME,
         root=bot_files_root(bot),
@@ -229,7 +233,7 @@ def bot_runtime(bot: dict, *, stale_after_seconds: int = EA_STALE_AFTER_SECONDS)
         result["acknowledged"] = bool(result["ea_connected"] and int(applied) >= written)
     for key in (
         "enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent",
-        "timeframe", "max_spread_points", "catastrophic_halted", "max_position_hold_hours", "event_mode", "event_key", "event_usd_bias", "event_phase",
+        "timeframe", "strategy_mode", "max_spread_points", "catastrophic_halted", "max_position_hold_hours", "event_mode", "event_key", "event_usd_bias", "event_phase",
     ):
         if key in payload:
             result[f"ea_{key}"] = payload[key]

@@ -47,8 +47,8 @@ def list_bots() -> list[dict]:
 @router.post("", status_code=201)
 def create_bot(payload: BotIn) -> dict:
     validate_timeframe_and_mode(payload.timeframe, payload.strategy_mode)
-    if payload.max_position_hold_hours < 0 or payload.max_position_hold_hours > 4320:
-        raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 0 and 4320 (6 months)")
+    if payload.max_position_hold_hours < 1 or payload.max_position_hold_hours > 4320:
+        raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 1 and 4320 (6 months)")
     if payload.account_id and not row("SELECT id FROM accounts WHERE id=?", (payload.account_id,)):
         raise HTTPException(status_code=400, detail="account does not exist")
     bot_id = execute(
@@ -84,8 +84,8 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     if "strategy_mode" in changes:
         changes["strategy_mode"] = changes["strategy_mode"].lower()
     hold_hours = changes.get("max_position_hold_hours")
-    if hold_hours is not None and (hold_hours < 0 or hold_hours > 4320):
-        raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 0 and 4320 (6 months)")
+    if hold_hours is not None and (hold_hours < 1 or hold_hours > 4320):
+        raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 1 and 4320 (6 months)")
     assignments = []
     values = []
     for field in (

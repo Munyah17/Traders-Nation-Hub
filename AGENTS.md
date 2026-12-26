@@ -34,7 +34,7 @@ Priority order for trading behavior:
 
 Volatile high-impact event trading such as NFP must never run automatically. It requires either explicit bot configuration opt-in or explicit one-event approval backed by analysis and explanation.
 
-Supported execution timeframes are native MT5 periods from M1 through MN1 (including M1/M5/M15/M30/H1/H2/H4/H6/H12/D1/W1/MN1). MT5 does not natively provide 3-day, 14-day, 3-month, or 6-month chart periods. Treat those longer requests as research aggregations or maximum holding horizons, not native execution timeframes. Enforce a hard maximum position age of 4,320 hours (approximately six months); never design one-year trades.
+Supported execution timeframes are native MT5 periods from M1 through MN1 (including M1/M5/M15/M30/H1/H2/H4/H6/H12/D1/W1/MN1). MT5 does not natively provide 3-day, 14-day, 3-month, or 6-month chart periods. Treat those longer requests as research aggregations or maximum holding horizons, not native execution timeframes. Enforce a hard maximum position age of 4,320 hours (approximately six months); never design one-year trades. Scalp mode flattens before the daily session close to reduce overnight gap risk; adaptive mode applies the same protection on M30 and lower, while swing mode may hold positions across sessions within the maximum-age cap.
 
 ## Verified local MetaTrader 5 environment
 

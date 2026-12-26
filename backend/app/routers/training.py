@@ -170,6 +170,8 @@ def public_run(item: dict) -> dict:
 def training_sources() -> dict:
     return {
         "sources": DATA_SOURCE_CATALOG,
+        "research_timeframes": sorted(ALLOWED_RESEARCH_TIMEFRAMES),
+        "execution_note": "MT5 execution supports native chart periods only; D3/D14/D30/MN3/MN6 are research aggregations or holding-horizon labels, not native EA chart timeframes.",
         "boundary": "Free public data differs from broker execution data. Use it for research and feature discovery, then validate on terminal/broker data before trading.",
     }
 

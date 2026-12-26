@@ -22,6 +22,11 @@ def risk_state() -> dict:
             "AI cannot bypass maximum risk per trade",
             "volume rounds down and trades below minimum risk budget are skipped",
             "spread, daily-loss, drawdown, position-count, and kill-switch checks are deterministic",
+            "winning positions lock break-even plus a cost buffer after a configurable favorable move (1.2 ATR by default)",
+            "a final catastrophic guard halts the EA if equity falls to 50% of starting balance",
+            "positions have a hard maximum age of 4320 hours (about six months); one-year trades are not allowed",
+            "scalp mode flattens before the daily session close to reduce overnight gap risk; adaptive mode does this on M30 and lower",
+            "volatile-event trading is manual-only and requires configuration opt-in or explicit event approval",
         ],
     }
 

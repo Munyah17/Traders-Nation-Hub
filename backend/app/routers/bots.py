@@ -4,18 +4,20 @@ from fastapi import APIRouter, HTTPException
 
 from ..db import execute, get_setting, row, rows
 from ..schemas import BotIn, BotPatch
-from ..services.control_plane import root_for_data_path, write_control_file
+from ..services.control_plane import bot_runtime, write_bot_control
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
 
-def public_bot(bot: dict) -> dict:
+def public_bot(bot: dict, *, with_runtime: bool = False) -> dict:
     result = dict(bot)
     try:
         result["symbols"] = json.loads(result.get("symbols", "[]"))
     except ValueError:
         result["symbols"] = []
     result["ai_enabled"] = bool(result.get("ai_enabled"))
+    if with_runtime:
+        result["runtime"] = bot_runtime(bot)
     return result
 
 
@@ -26,29 +28,9 @@ def get_bot_or_404(bot_id: int) -> dict:
     return bot
 
 
-def bot_root(bot: dict):
-    account = row("SELECT * FROM accounts WHERE id=?", (bot.get("account_id") or -1,))
-    return root_for_data_path(account["data_path"] if account else "")
-
-
-def write_bot_control(bot: dict, *, enabled: bool, kill_switch: bool = False, risk_multiplier: float = 1.0):
-    symbols = json.loads(bot["symbols"])
-    return write_control_file(
-        enabled=enabled,
-        kill_switch=kill_switch,
-        risk_multiplier=risk_multiplier,
-        news_block=False,
-        max_positions=int(bot["max_positions"]),
-        ai_bias="neutral",
-        symbols=symbols,
-        name=bot.get("control_file") or "MoneyMore_control.csv",
-        root=bot_root(bot),
-    )
-
-
 @router.get("")
 def list_bots() -> list[dict]:
-    return [public_bot(item) for item in rows("SELECT * FROM bots ORDER BY id")]
+    return [public_bot(item, with_runtime=True) for item in rows("SELECT * FROM bots ORDER BY id")]
 
 
 @router.post("", status_code=201)
@@ -73,7 +55,7 @@ def create_bot(payload: BotIn) -> dict:
 
 @router.get("/{bot_id}")
 def get_bot(bot_id: int) -> dict:
-    return public_bot(get_bot_or_404(bot_id))
+    return public_bot(get_bot_or_404(bot_id), with_runtime=True)
 
 
 @router.patch("/{bot_id}")

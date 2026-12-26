@@ -112,6 +112,9 @@ struct MMControl
    int      max_positions;
    string   ai_bias;
    string   symbols;
+   double   risk_percent;
+   int      max_spread_points;
+   long     control_version;
   };
 
 struct MMSnapshot
@@ -176,6 +179,9 @@ void ResetControl(MMControl &control)
    control.max_positions   = InpMaxPositions;
    control.ai_bias         = "neutral";
    control.symbols         = InpSymbols;
+   control.risk_percent    = -1.0;
+   control.max_spread_points = -1;
+   control.control_version = 0;
   }
 
 //+------------------------------------------------------------------+
@@ -364,6 +370,24 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.ai_bias = value;
    else if(key == "symbols" && value != "")
       control.symbols = value;
+   else if(key == "risk_percent")
+      control.risk_percent = MathMax(0.0, MathMin(5.0, StringToDouble(value)));
+   else if(key == "max_spread_points")
+      control.max_spread_points = (int)MathMax(0, StringToInteger(value));
+   else if(key == "control_version")
+      control.control_version = StringToInteger(value);
+  }
+
+//+------------------------------------------------------------------+
+double EffectiveRiskPercent(const MMControl &control)
+  {
+   return control.risk_percent >= 0.0 ? control.risk_percent : InpRiskPercent;
+  }
+
+//+------------------------------------------------------------------+
+int EffectiveMaxSpreadPoints(const MMControl &control)
+  {
+   return control.max_spread_points >= 0 ? control.max_spread_points : InpMaxSpreadPoints;
   }
 
 //+------------------------------------------------------------------+
@@ -420,12 +444,13 @@ double TotalFloatingProfit()
   }
 
 //+------------------------------------------------------------------+
-bool SpreadAcceptable(const string symbol, const double atr)
+bool SpreadAcceptable(const string symbol, const double atr, const MMControl &control)
   {
    long spread = SymbolInfoInteger(symbol, SYMBOL_SPREAD);
-   if(InpMaxSpreadPoints > 0 && spread > InpMaxSpreadPoints)
+   int maxSpread = EffectiveMaxSpreadPoints(control);
+   if(maxSpread > 0 && spread > maxSpread)
      {
-      PrintFormat("[SKIP] %s spread %I64d exceeds maximum %d", symbol, spread, InpMaxSpreadPoints);
+      PrintFormat("[SKIP] %s spread %I64d exceeds maximum %d", symbol, spread, maxSpread);
       return false;
      }
    if(InpMaxSpreadAtrFraction > 0.0 && atr > 0.0)
@@ -623,7 +648,7 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       return false;
    if(TimeCurrent() < g_next_entry_allowed[index])
       return false;
-   if(!SpreadAcceptable(g_symbols[index], snapshot.atr))
+   if(!SpreadAcceptable(g_symbols[index], snapshot.atr, control))
       return false;
    if(!CandlestickConfirms(snapshot, signal))
      {
@@ -685,7 +710,7 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
    target = SkNormalizePrice(g_symbols[index], target);
 
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
-   double wantedRisk = balance * InpRiskPercent / 100.0;
+   double wantedRisk = balance * EffectiveRiskPercent(control) / 100.0;
    wantedRisk *= control.risk_multiplier * signal.regime_multiplier;
    double budget = g_guard.RiskBudget(wantedRisk, InpMagic);
    if(budget <= 0.0)
@@ -796,7 +821,7 @@ void WriteStatus(const MMControl &control)
       return;
    g_last_status_write = now;
    string json = StringFormat(
-      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\"}",
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d}",
       TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
       AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
       control.enabled ? "true" : "false",
@@ -805,7 +830,8 @@ void WriteStatus(const MMControl &control)
       control.loaded ? "true" : "false",
       AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
       TotalFloatingProfit(), TotalPositions(), g_symbols_key,
-      control.risk_multiplier, control.ai_bias);
+      control.risk_multiplier, control.ai_bias, control.control_version,
+      EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control));
    FileWriteString(handle, json);
    FileClose(handle);
   }

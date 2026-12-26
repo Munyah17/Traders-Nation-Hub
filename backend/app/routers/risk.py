@@ -3,8 +3,8 @@ import json
 from fastapi import APIRouter
 from pydantic import BaseModel
 
-from ..db import execute, get_setting, row, rows, set_setting
-from ..services.control_plane import root_for_data_path, write_control_file
+from ..db import execute, get_setting, rows, set_setting
+from ..services.control_plane import write_bot_control
 
 router = APIRouter(prefix="/api/risk", tags=["risk"])
 
@@ -29,22 +29,12 @@ def risk_state() -> dict:
 def apply_global_kill_to_bots(enabled: bool) -> int:
     affected = 0
     for bot in rows("SELECT * FROM bots"):
-        try:
-            symbols = json.loads(bot.get("symbols", "[]"))
-        except ValueError:
-            symbols = []
-        account = row("SELECT * FROM accounts WHERE id=?", (bot.get("account_id") or -1,))
-        root = root_for_data_path(account["data_path"] if account else "")
-        write_control_file(
+        write_bot_control(
+            bot,
             enabled=False,
             kill_switch=enabled,
             risk_multiplier=0.0 if enabled else 1.0,
-            news_block=False,
-            max_positions=int(bot.get("max_positions", 0)),
             ai_bias="blocked" if enabled else "neutral",
-            symbols=symbols,
-            name=bot.get("control_file") or "MoneyMore_control.csv",
-            root=root,
         )
         new_status = "halted" if enabled else "stopped"
         execute("UPDATE bots SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, bot["id"]))

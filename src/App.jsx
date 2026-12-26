@@ -346,6 +346,15 @@ function toneForStatus(status) {
   return 'warn'
 }
 
+function eaBridgeState(bot) {
+  const runtime = bot.runtime
+  if (!runtime || bot.status !== 'running') return null
+  if (!runtime.ea_connected) return { tone: 'bad', text: 'EA offline' }
+  if (runtime.acknowledged === true) return { tone: 'good', text: 'EA confirmed' }
+  if (runtime.acknowledged === false) return { tone: 'warn', text: 'awaiting EA ack' }
+  return { tone: 'neutral', text: 'EA connected' }
+}
+
 function formatTimestamp(value) {
   return value ? timeFormatter.format(value) : 'not yet'
 }
@@ -996,6 +1005,7 @@ function App() {
                       <div className="bot-title-row">
                         <h3>{bot.name}</h3>
                         <Pill tone={toneForStatus(bot.status)}>{bot.status}</Pill>
+                        {eaBridgeState(bot) && <Pill tone={eaBridgeState(bot).tone}>{eaBridgeState(bot).text}</Pill>}
                       </div>
                       <p translate="no">{bot.symbols.join(' · ')} — {bot.timeframe}</p>
                       <div className="metric-strip" role="group" aria-label="Bot risk limits">

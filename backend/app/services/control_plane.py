@@ -1,9 +1,14 @@
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 
 from ..config import CONTROL_FILE_NAME, DEFAULT_MT5_FILES, STATUS_FILE_NAME
+from ..db import get_setting, row, set_setting
+
+CONTROL_VERSION_KEY = "control_version_seq"
+EA_STALE_AFTER_SECONDS = 90
 
 
 def files_root() -> Path:
@@ -29,6 +34,17 @@ def root_for_data_path(data_path: str) -> Path:
     return path / "Files"
 
 
+def next_control_version() -> int:
+    current = int(get_setting(CONTROL_VERSION_KEY, "0") or "0")
+    version = current + 1
+    set_setting(CONTROL_VERSION_KEY, str(version))
+    return version
+
+
+def written_control_version(name: str = CONTROL_FILE_NAME) -> int:
+    return int(get_setting(f"control_version_written:{name}", "0") or "0")
+
+
 def write_control_file(
     *,
     enabled: bool,
@@ -42,10 +58,14 @@ def write_control_file(
     max_spread_points: int | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
+    version: int | None = None,
 ) -> Path:
     root = root or files_root()
     root.mkdir(parents=True, exist_ok=True)
+    if version is None:
+        version = next_control_version()
     values = [
+        ("control_version", str(version)),
         ("enabled", "1" if enabled else "0"),
         ("kill_switch", "1" if kill_switch else "0"),
         ("risk_multiplier", f"{max(0.0, min(1.0, risk_multiplier)):.2f}"),
@@ -68,7 +88,76 @@ def write_control_file(
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
+    set_setting(f"control_version_written:{name}", str(version))
     return target
+
+
+def bot_files_root(bot: dict) -> Path:
+    account = row("SELECT * FROM accounts WHERE id=?", (bot.get("account_id") or -1,))
+    return root_for_data_path(account["data_path"] if account else "")
+
+
+def write_bot_control(
+    bot: dict,
+    *,
+    enabled: bool,
+    kill_switch: bool = False,
+    risk_multiplier: float = 1.0,
+    news_block: bool = False,
+    ai_bias: str = "neutral",
+) -> Path:
+    try:
+        symbols = json.loads(bot.get("symbols") or "[]")
+    except ValueError:
+        symbols = []
+    risk_percent = bot.get("max_risk_percent")
+    max_spread = bot.get("max_spread_points")
+    return write_control_file(
+        enabled=enabled,
+        kill_switch=kill_switch,
+        risk_multiplier=risk_multiplier,
+        news_block=news_block,
+        max_positions=int(bot.get("max_positions") or 0),
+        ai_bias=ai_bias,
+        symbols=symbols,
+        risk_percent=float(risk_percent) if risk_percent is not None else None,
+        max_spread_points=int(max_spread) if max_spread is not None else None,
+        name=bot.get("control_file") or CONTROL_FILE_NAME,
+        root=bot_files_root(bot),
+    )
+
+
+def bot_runtime(bot: dict, *, stale_after_seconds: int = EA_STALE_AFTER_SECONDS) -> dict:
+    root = bot_files_root(bot)
+    control_name = bot.get("control_file") or CONTROL_FILE_NAME
+    status_name = bot.get("status_file") or STATUS_FILE_NAME
+    written = written_control_version(control_name)
+    result = {
+        "control_file": str(root / control_name),
+        "control_version_written": written,
+        "control_version_applied": None,
+        "ea_connected": False,
+        "acknowledged": None,
+        "status_age_seconds": None,
+    }
+    target = status_path(status_name, root)
+    if not target.is_file():
+        return result
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+        age = time.time() - target.stat().st_mtime
+    except (OSError, ValueError):
+        return result
+    result["status_age_seconds"] = round(age, 1)
+    result["ea_connected"] = age <= stale_after_seconds
+    applied = payload.get("control_version")
+    if applied is not None and written > 0:
+        result["control_version_applied"] = int(applied)
+        result["acknowledged"] = bool(result["ea_connected"] and int(applied) >= written)
+    for key in ("enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent", "max_spread_points"):
+        if key in payload:
+            result[f"ea_{key}"] = payload[key]
+    return result
 
 
 def read_status_file(name: str = STATUS_FILE_NAME, root: Path | None = None) -> dict:

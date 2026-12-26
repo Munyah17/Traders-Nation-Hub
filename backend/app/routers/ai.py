@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException
 from ..db import execute, get_setting, row, rows
 from ..schemas import AnalyzeRequest
 from ..services.ai_engine import analyze
-from ..services.control_plane import root_for_data_path, write_control_file
+from ..services.control_plane import write_bot_control
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -46,19 +46,13 @@ def analyze_now(payload: AnalyzeRequest) -> dict:
             raise HTTPException(status_code=409, detail="global kill switch is enabled")
         if bot["status"] != "running":
             raise HTTPException(status_code=409, detail="bot must be running before AI control can be applied")
-        account = row("SELECT * FROM accounts WHERE id=?", (bot.get("account_id") or -1,))
-        root = root_for_data_path(account["data_path"] if account else "")
-        symbols = json.loads(bot["symbols"])
-        path = write_control_file(
+        path = write_bot_control(
+            bot,
             enabled=True,
             kill_switch=decision["ai_bias"] == "blocked",
             risk_multiplier=decision["risk_multiplier"],
             news_block=decision["news_block"],
-            max_positions=int(bot["max_positions"]),
             ai_bias=decision["ai_bias"],
-            symbols=symbols,
-            name=bot.get("control_file") or "MoneyMore_control.csv",
-            root=root,
         )
         applied = True
         control_file = str(path)

@@ -18,16 +18,21 @@ const emptyAccount = {
   notes: '',
 }
 
+const EXECUTION_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'W1', 'MN1']
+const RESEARCH_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'D3', 'W1']
+
 const emptyBot = {
   account_id: '',
   name: 'Adaptive Gold + Synthetics',
   symbols: 'XAUUSD, Volatility 75 Index',
   timeframe: 'M15',
+  strategy_mode: 'adaptive',
   max_risk_percent: 0.5,
   max_daily_loss_percent: 2,
   max_drawdown_percent: 6,
   max_positions: 2,
   max_spread_points: 350,
+  max_position_hold_hours: 4320,
 }
 
 const navigation = [
@@ -417,6 +422,9 @@ function App() {
   const [aiConfigForm, setAiConfigForm] = useState({ provider: 'xai', model: '', base_url: '', api_key: '' })
   const [compileResult, setCompileResult] = useState(null)
   const [backtestJobs, setBacktestJobs] = useState([])
+  const [testerReports, setTesterReports] = useState([])
+  const [selectedReportId, setSelectedReportId] = useState('')
+  const [reportDetail, setReportDetail] = useState(null)
   const [trainingStatus, setTrainingStatus] = useState(null)
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
@@ -468,7 +476,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard] = await Promise.all([
+    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/ai/decisions'), []),
@@ -478,6 +486,7 @@ function App() {
       safe(api.get('/api/mt5/ea-status'), null),
       safe(api.get('/api/analytics/revenue'), null),
       safe(api.get('/api/backtests/jobs'), []),
+      safe(api.get('/api/backtests/reports'), []),
       safe(api.get('/api/training/status'), null),
       safe(api.get('/api/training/jobs'), []),
       safe(api.get('/api/training/runs'), []),
@@ -496,6 +505,7 @@ function App() {
     setEaStatus(nextEa)
     setRevenueAnalytics(nextRevenue)
     setBacktestJobs(nextBacktestJobs || [])
+    setTesterReports(nextTesterReports || [])
     setTrainingStatus(nextTrainingStatus)
     setTrainingJobs(nextTrainingJobs || [])
     setTrainingRuns(nextTrainingRuns || [])
@@ -764,6 +774,7 @@ function App() {
         max_drawdown_percent: Number(botForm.max_drawdown_percent),
         max_positions: Number(botForm.max_positions),
         max_spread_points: Number(botForm.max_spread_points),
+        max_position_hold_hours: Number(botForm.max_position_hold_hours),
       })
     }, 'Bot profile created.')
   }
@@ -837,6 +848,18 @@ function App() {
   async function compileEa() {
     const result = await runAction('compile', () => api.post('/api/backtests/compile', { install: true }), 'Compilation completed.')
     if (result) setCompileResult(result)
+  }
+
+  async function selectTesterReport(reportId) {
+    if (selectedReportId === reportId) {
+      setSelectedReportId('')
+      setReportDetail(null)
+      return
+    }
+    setSelectedReportId(reportId)
+    setReportDetail(null)
+    const detail = await safe(api.get(`/api/backtests/report?path=${encodeURIComponent(reportId)}`), null)
+    setReportDetail(detail)
   }
 
   async function runBacktest(event) {
@@ -1166,11 +1189,12 @@ function App() {
                         <Pill tone={toneForStatus(bot.status)}>{bot.status}</Pill>
                         {eaBridgeState(bot) && <Pill tone={eaBridgeState(bot).tone}>{eaBridgeState(bot).text}</Pill>}
                       </div>
-                      <p translate="no">{bot.symbols.join(' · ')} — {bot.timeframe}</p>
+                      <p translate="no">{bot.symbols.join(' · ')} — {bot.timeframe} · {bot.strategy_mode || 'adaptive'}</p>
                       <div className="metric-strip" role="group" aria-label="Bot risk limits">
                         <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
                         <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>
                         <span>Positions <strong>{bot.max_positions}</strong></span>
+                        <span>Max hold <strong>{bot.max_position_hold_hours || 'off'}h</strong></span>
                       </div>
                     </div>
                     <div className="bot-actions">
@@ -1196,8 +1220,11 @@ function App() {
               <Field label="Account"><select name="bot-account" autoComplete="off" value={botForm.account_id} onChange={(e) => setBotForm({ ...botForm, account_id: e.target.value })}><option value="">Unassigned</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.label} ({account.login})</option>)}</select></Field>
               <Field label="Symbols, Comma Separated"><input name="bot-symbols" autoComplete="off" spellCheck={false} value={botForm.symbols} onChange={(e) => setBotForm({ ...botForm, symbols: e.target.value })} /></Field>
               <div className="form-row">
-                <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => setBotForm({ ...botForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => setBotForm({ ...botForm, timeframe: e.target.value })}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Strategy Mode" hint="Scalp and swing are selected by combining this mode with the signal timeframe and maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => setBotForm({ ...botForm, strategy_mode: e.target.value })}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
               </div>
               <div className="form-row">
                 <Field label="Risk per Trade %"><input name="risk-per-trade" type="number" step="0.1" min="0.1" max="2" inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
@@ -1206,6 +1233,9 @@ function App() {
               <div className="form-row">
                 <Field label="Daily Loss %"><input name="daily-loss" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_daily_loss_percent} onChange={(e) => setBotForm({ ...botForm, max_daily_loss_percent: e.target.value })} /></Field>
                 <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; use 0 only to disable time exits."><input name="max-hold-hours" type="number" min="0" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => setBotForm({ ...botForm, max_position_hold_hours: e.target.value })} /></Field>
               </div>
               <button type="submit" className="primary" disabled={busy === 'create-bot'}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
             </form>
@@ -1356,7 +1386,7 @@ function App() {
               <Field label="Bot"><select name="analysis-bot" autoComplete="off" value={aiForm.bot_id} onChange={(e) => setAiForm({ ...aiForm, bot_id: e.target.value })}><option value="">Analysis only</option>{bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></Field>
               <div className="form-row">
                 <Field label="Symbol"><input name="analysis-symbol" autoComplete="off" spellCheck={false} value={aiForm.symbol} onChange={(e) => setAiForm({ ...aiForm, symbol: e.target.value })} /></Field>
-                <Field label="Timeframe"><select name="analysis-timeframe" autoComplete="off" value={aiForm.timeframe} onChange={(e) => setAiForm({ ...aiForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Timeframe"><select name="analysis-timeframe" autoComplete="off" value={aiForm.timeframe} onChange={(e) => setAiForm({ ...aiForm, timeframe: e.target.value })}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
               </div>
               <Field label="Public News, Economic, or Market Context" hint="Paste public headlines, calendar events, or observations."><textarea name="market-context" rows="9" autoComplete="off" spellCheck={true} value={aiForm.context} onChange={(e) => setAiForm({ ...aiForm, context: e.target.value })} /></Field>
               <label className="checkbox"><input type="checkbox" checked={aiForm.apply} onChange={(e) => setAiForm({ ...aiForm, apply: e.target.checked })} /> <span>Apply resulting bias and risk multiplier to the selected running bot</span></label>
@@ -1547,7 +1577,7 @@ function App() {
                 </div>
                 <div className="form-row">
                   <Field label="Symbol"><input required name="training-symbol" autoComplete="off" spellCheck={false} value={trainingForm.symbol} onChange={(e) => setTrainingForm({ ...trainingForm, symbol: e.target.value })} /></Field>
-                  <Field label="Timeframe"><select name="training-timeframe" autoComplete="off" value={trainingForm.timeframe} onChange={(e) => setTrainingForm({ ...trainingForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'D1'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                  <Field label="Timeframe"><select name="training-timeframe" autoComplete="off" value={trainingForm.timeframe} onChange={(e) => setTrainingForm({ ...trainingForm, timeframe: e.target.value })}>{RESEARCH_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 </div>
                 <Field label="Market Sources" hint="Comma-separated: yahoo,biquote,dukascopy,stooq. Yahoo maps XAUUSD to GC=F futures."><input name="market-sources" autoComplete="off" spellCheck={false} value={trainingForm.market_sources} onChange={(e) => setTrainingForm({ ...trainingForm, market_sources: e.target.value })} /></Field>
                 <label className="checkbox"><input type="checkbox" checked={trainingForm.include_macro} onChange={(e) => setTrainingForm({ ...trainingForm, include_macro: e.target.checked })} /> <span>Include FRED, ECB, BLS, SPDR holdings, and CFTC positioning data</span></label>
@@ -1745,6 +1775,7 @@ function App() {
         )}
 
         {tab === 'backtests' && (
+          <>
           <section className="two-column" aria-label="Backtesting and compilation">
             <div className="stack">
               <section className="panel">
@@ -1792,7 +1823,7 @@ function App() {
               </div>
               <Field label="Symbol"><input required name="backtest-symbol" autoComplete="off" spellCheck={false} value={backtestForm.symbol} onChange={(e) => setBacktestForm({ ...backtestForm, symbol: e.target.value })} /></Field>
               <div className="form-row">
-                <Field label="Timeframe"><select name="backtest-timeframe" autoComplete="off" value={backtestForm.period} onChange={(e) => setBacktestForm({ ...backtestForm, period: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'H4'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Timeframe"><select name="backtest-timeframe" autoComplete="off" value={backtestForm.period} onChange={(e) => setBacktestForm({ ...backtestForm, period: e.target.value })}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 <Field label="Tick Model"><select name="tick-model" autoComplete="off" value={backtestForm.model} onChange={(e) => setBacktestForm({ ...backtestForm, model: e.target.value })}><option value="1">M1 OHLC smoke</option><option value="4">Real ticks verdict</option><option value="0">Every tick generated</option><option value="2">Open prices</option></select></Field>
               </div>
               <div className="form-row">
@@ -1805,6 +1836,99 @@ function App() {
               <p className="muted-text">Use model 1 only for quick smoke tests. Any performance verdict requires model 4, adequate history quality, realistic costs, and out-of-sample validation.</p>
             </form>
           </section>
+
+          <section className="panel wide" aria-label="Strategy tester reports">
+            <div className="panel-header">
+              <div>
+                <h2>Strategy Tester Reports</h2>
+                <p>Verified results parsed from the terminal report files in tester_runs. Select a run for full detail.</p>
+              </div>
+              <Pill>{testerReports.length}</Pill>
+            </div>
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr><th scope="col">Run</th><th scope="col">Symbol</th><th scope="col">Window</th><th scope="col">Net Profit</th><th scope="col">Profit Factor</th><th scope="col">Win Rate</th><th scope="col">Trades</th><th scope="col">Sharpe</th></tr>
+                </thead>
+                <tbody>
+                  {testerReports.map((report) => (
+                    <tr key={report.id} onClick={() => selectTesterReport(report.id)} style={{ cursor: 'pointer', background: selectedReportId === report.id ? 'rgba(120,160,255,0.10)' : undefined }}>
+                      <td translate="no"><strong>{report.id}</strong></td>
+                      <td>{report.symbol || '—'} {report.timeframe}</td>
+                      <td><small>{report.date_from} → {report.date_to}</small></td>
+                      <td><Pill tone={report.net_profit > 0 ? 'good' : report.net_profit < 0 ? 'bad' : 'muted'}>{report.net_profit != null ? report.net_profit.toFixed(2) : '—'}</Pill></td>
+                      <td>{report.profit_factor != null ? report.profit_factor.toFixed(2) : '—'}</td>
+                      <td>{report.win_rate != null ? `${report.win_rate.toFixed(1)}%` : '—'}</td>
+                      <td>{report.total_trades != null ? report.total_trades : '—'}</td>
+                      <td>{report.sharpe_ratio != null ? report.sharpe_ratio.toFixed(2) : '—'}</td>
+                    </tr>
+                  ))}
+                  {!testerReports.length && <tr><td colSpan="8"><EmptyState title="No tester reports">Run the Strategy Tester; reports are read from the tester_runs directory.</EmptyState></td></tr>}
+                </tbody>
+              </table>
+            </div>
+
+            {selectedReportId && (
+              <div className="report-detail">
+                {!reportDetail && <p className="muted-text">Loading report detail…</p>}
+                {reportDetail && (
+                  <>
+                    <div className="panel-header">
+                      <div>
+                        <h3 translate="no">{reportDetail.id}</h3>
+                        <p>{reportDetail.symbol} {reportDetail.timeframe} · {reportDetail.date_from} → {reportDetail.date_to} · {reportDetail.settings.expert || 'unknown expert'}</p>
+                      </div>
+                      <Pill tone={(reportDetail.numeric.net_profit || 0) > 0 ? 'good' : 'bad'}>net {reportDetail.metrics.net_profit || '—'}</Pill>
+                    </div>
+                    <dl className="kv">
+                      <div><dt>Gross profit</dt><dd>{reportDetail.metrics.gross_profit || '—'}</dd></div>
+                      <div><dt>Gross loss</dt><dd>{reportDetail.metrics.gross_loss || '—'}</dd></div>
+                      <div><dt>Profit factor</dt><dd>{reportDetail.metrics.profit_factor || '—'}</dd></div>
+                      <div><dt>Expected payoff</dt><dd>{reportDetail.metrics.expected_payoff || '—'}</dd></div>
+                      <div><dt>Recovery factor</dt><dd>{reportDetail.metrics.recovery_factor || '—'}</dd></div>
+                      <div><dt>Sharpe ratio</dt><dd>{reportDetail.metrics.sharpe_ratio || '—'}</dd></div>
+                      <div><dt>Max drawdown</dt><dd>{reportDetail.metrics.dd_maximal || '—'}</dd></div>
+                      <div><dt>Relative drawdown</dt><dd>{reportDetail.metrics.dd_relative || '—'}</dd></div>
+                      <div><dt>Trades / deals</dt><dd>{reportDetail.metrics.total_trades || '0'} / {reportDetail.metrics.total_deals || '0'}</dd></div>
+                      <div><dt>Profit trades</dt><dd>{reportDetail.metrics.profit_trades || '—'}</dd></div>
+                      <div><dt>Loss trades</dt><dd>{reportDetail.metrics.loss_trades || '—'}</dd></div>
+                      <div><dt>Largest win / loss</dt><dd>{reportDetail.metrics.largest_profit_trade || '—'} / {reportDetail.metrics.largest_loss_trade || '—'}</dd></div>
+                    </dl>
+                    {reportDetail.images.some((name) => !name.includes('-holding') && !name.includes('-hst') && !name.includes('-mfemae')) && (
+                      <img
+                        className="balance-graph"
+                        src={`${api.base}/api/backtests/report/file?path=${encodeURIComponent(reportDetail.id)}&name=${encodeURIComponent(reportDetail.images.find((name) => !name.includes('-holding') && !name.includes('-hst') && !name.includes('-mfemae')))}`}
+                        alt={`Balance graph for ${reportDetail.id}`}
+                      />
+                    )}
+                    <h4>Deals ({reportDetail.deal_count})</h4>
+                    <div className="table-wrap deals-scroll">
+                      <table>
+                        <thead>
+                          <tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Dir</th><th scope="col">Volume</th><th scope="col">Price</th><th scope="col">Profit</th><th scope="col">Balance</th><th scope="col">Comment</th></tr>
+                        </thead>
+                        <tbody>
+                          {reportDetail.deals.map((deal) => (
+                            <tr key={deal.deal}>
+                              <td><small translate="no">{deal.time}</small></td>
+                              <td>{deal.type}</td>
+                              <td>{deal.direction || '—'}</td>
+                              <td>{deal.volume || ''}</td>
+                              <td translate="no">{deal.price || ''}</td>
+                              <td><strong style={{ color: deal.profit > 0 ? '#6fd3a7' : deal.profit < 0 ? '#e07a7a' : undefined }}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
+                              <td translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
+                              <td><small translate="no">{deal.comment}</small></td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+          </>
         )}
 
         {tab === 'logs' && (

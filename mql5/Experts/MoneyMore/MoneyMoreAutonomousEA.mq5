@@ -33,6 +33,11 @@ input double            InpMarginUse           = 0.50;           // Max free-mar
 input int               InpMaxPositions        = 2;              // Maximum concurrent EA positions
 input int               InpMaxSpreadPoints     = 350;            // Maximum spread in points (0=off)
 input double            InpMaxSpreadAtrFraction = 0.12;          // Max spread as fraction of ATR (0=off)
+input bool              InpUseBreakEvenLock    = true;           // Lock break-even plus cost buffer after favorable ATR move
+input double            InpBreakEvenTriggerAtr = 0.80;           // Favorable move before break-even lock, in ATR
+input int               InpBreakEvenBufferPoints = 20;           // Break-even lock buffer in points
+input double            InpCatastrophicEquityFloorPercent = 50.0; // Last-resort equity floor, % of starting balance (0=off)
+input int               InpMaxPositionHoldHours = 4320;          // Maximum position age in hours; 4320=6 months, 0=off
 
 input group ".......... Strategy"
 input int               InpEmaFast             = 21;             // Fast EMA period
@@ -112,8 +117,10 @@ struct MMControl
    int      max_positions;
    string   ai_bias;
    string   symbols;
+   string   timeframe;
    double   risk_percent;
    int      max_spread_points;
+   int      max_position_hold_hours;
    long     control_version;
    string   event_mode;
    string   event_key;
@@ -178,9 +185,12 @@ int           g_bands[MM_MAX_SYMBOLS];
 datetime      g_next_entry_allowed[MM_MAX_SYMBOLS];
 int           g_symbol_count = 0;
 string        g_symbols_key = "";
+ENUM_TIMEFRAMES g_active_timeframe = PERIOD_M15;
 datetime      g_last_control_read = 0;
 datetime      g_last_status_write = 0;
 MMControl     g_control;
+double        g_start_balance = 0.0;
+bool          g_catastrophic_halted = false;
 
 //+------------------------------------------------------------------+
 void ResetControl(MMControl &control)
@@ -193,8 +203,10 @@ void ResetControl(MMControl &control)
    control.max_positions   = InpMaxPositions;
    control.ai_bias         = "neutral";
    control.symbols         = InpSymbols;
+   control.timeframe       = "";
    control.risk_percent    = -1.0;
    control.max_spread_points = -1;
+   control.max_position_hold_hours = -1;
    control.control_version = 0;
    control.event_mode = "off";
    control.event_key = "";
@@ -295,14 +307,14 @@ bool ReadSnapshot(const int index, MMSnapshot &snapshot)
    string symbol = g_symbols[index];
    if(symbol == "")
       return false;
-   snapshot.open1  = iOpen(symbol, InpTimeframe, 1);
-   snapshot.high1  = iHigh(symbol, InpTimeframe, 1);
-   snapshot.low1   = iLow(symbol, InpTimeframe, 1);
-   snapshot.close1 = iClose(symbol, InpTimeframe, 1);
-   snapshot.open2  = iOpen(symbol, InpTimeframe, 2);
-   snapshot.high2  = iHigh(symbol, InpTimeframe, 2);
-   snapshot.low2   = iLow(symbol, InpTimeframe, 2);
-   snapshot.close2 = iClose(symbol, InpTimeframe, 2);
+   snapshot.open1  = iOpen(symbol, g_active_timeframe, 1);
+   snapshot.high1  = iHigh(symbol, g_active_timeframe, 1);
+   snapshot.low1   = iLow(symbol, g_active_timeframe, 1);
+   snapshot.close1 = iClose(symbol, g_active_timeframe, 1);
+   snapshot.open2  = iOpen(symbol, g_active_timeframe, 2);
+   snapshot.high2  = iHigh(symbol, g_active_timeframe, 2);
+   snapshot.low2   = iLow(symbol, g_active_timeframe, 2);
+   snapshot.close2 = iClose(symbol, g_active_timeframe, 2);
    if(snapshot.close1 <= 0.0 || snapshot.close2 <= 0.0 || snapshot.high1 <= snapshot.low1 || snapshot.high2 <= snapshot.low2)
       return false;
    if(!CopyValue(g_ema_fast[index], 0, 1, snapshot.ema_fast1)) return false;
@@ -337,12 +349,12 @@ bool AddSymbol(const string symbol)
    if(!g_traders[index].Init(symbol, InpMagic, (ulong)InpDeviationPts))
       return false;
 
-   g_ema_fast[index] = iMA(symbol, InpTimeframe, InpEmaFast, 0, MODE_EMA, PRICE_CLOSE);
-   g_ema_slow[index] = iMA(symbol, InpTimeframe, InpEmaSlow, 0, MODE_EMA, PRICE_CLOSE);
-   g_atr[index]      = iATR(symbol, InpTimeframe, InpAtrPeriod);
-   g_adx[index]      = iADX(symbol, InpTimeframe, InpAdxPeriod);
-   g_rsi[index]      = iRSI(symbol, InpTimeframe, InpRsiPeriod, PRICE_CLOSE);
-   g_bands[index]    = iBands(symbol, InpTimeframe, InpBandsPeriod, 0, InpBandsDeviation, PRICE_CLOSE);
+   g_ema_fast[index] = iMA(symbol, g_active_timeframe, InpEmaFast, 0, MODE_EMA, PRICE_CLOSE);
+   g_ema_slow[index] = iMA(symbol, g_active_timeframe, InpEmaSlow, 0, MODE_EMA, PRICE_CLOSE);
+   g_atr[index]      = iATR(symbol, g_active_timeframe, InpAtrPeriod);
+   g_adx[index]      = iADX(symbol, g_active_timeframe, InpAdxPeriod);
+   g_rsi[index]      = iRSI(symbol, g_active_timeframe, InpRsiPeriod, PRICE_CLOSE);
+   g_bands[index]    = iBands(symbol, g_active_timeframe, InpBandsPeriod, 0, InpBandsDeviation, PRICE_CLOSE);
 
    if(g_ema_fast[index] == INVALID_HANDLE || g_ema_slow[index] == INVALID_HANDLE ||
       g_atr[index] == INVALID_HANDLE || g_adx[index] == INVALID_HANDLE ||
@@ -352,20 +364,48 @@ bool AddSymbol(const string symbol)
       ReleaseSlot(index);
       return false;
      }
-   g_bars[index].Init(symbol, InpTimeframe);
+   g_bars[index].Init(symbol, g_active_timeframe);
    g_symbol_count++;
-   PrintFormat("[INIT] Added %s", symbol);
+   PrintFormat("[INIT] Added %s on %s", symbol, EnumToString(g_active_timeframe));
    return true;
   }
 
 //+------------------------------------------------------------------+
-void ConfigureSymbols(const string rawList)
+bool TimeframeFromString(const string value, ENUM_TIMEFRAMES &timeframe)
+  {
+   if(value == "M1")  { timeframe = PERIOD_M1;  return true; }
+   if(value == "M5")  { timeframe = PERIOD_M5;  return true; }
+   if(value == "M15") { timeframe = PERIOD_M15; return true; }
+   if(value == "M30") { timeframe = PERIOD_M30; return true; }
+   if(value == "H1")  { timeframe = PERIOD_H1;  return true; }
+   if(value == "H2")  { timeframe = PERIOD_H2;  return true; }
+   if(value == "H4")  { timeframe = PERIOD_H4;  return true; }
+   if(value == "H6")  { timeframe = PERIOD_H6;  return true; }
+   if(value == "H12") { timeframe = PERIOD_H12; return true; }
+   if(value == "D1")  { timeframe = PERIOD_D1;  return true; }
+   if(value == "W1")  { timeframe = PERIOD_W1;  return true; }
+   if(value == "MN1") { timeframe = PERIOD_MN1; return true; }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+ENUM_TIMEFRAMES EffectiveTimeframe(const MMControl &control)
+  {
+   ENUM_TIMEFRAMES timeframe = InpTimeframe;
+   if(control.timeframe != "" && TimeframeFromString(control.timeframe, timeframe))
+      return timeframe;
+   return InpTimeframe;
+  }
+
+//+------------------------------------------------------------------+
+void ConfigureSymbols(const string rawList, const ENUM_TIMEFRAMES timeframe)
   {
    string normalized = rawList;
    StringReplace(normalized, "|", ",");
-   if(normalized == g_symbols_key)
+   if(normalized == g_symbols_key && timeframe == g_active_timeframe)
       return;
    ReleaseAllSymbols();
+   g_active_timeframe = timeframe;
    string parts[];
    int count = StringSplit(normalized, ',', parts);
    for(int i = 0; i < count && g_symbol_count < MM_MAX_SYMBOLS; i++)
@@ -398,10 +438,14 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.ai_bias = value;
    else if(key == "symbols" && value != "")
       control.symbols = value;
+   else if(key == "timeframe")
+      control.timeframe = value;
    else if(key == "risk_percent")
       control.risk_percent = MathMax(0.0, MathMin(5.0, StringToDouble(value)));
    else if(key == "max_spread_points")
       control.max_spread_points = (int)MathMax(0, StringToInteger(value));
+   else if(key == "max_position_hold_hours")
+      control.max_position_hold_hours = (int)MathMax(0, MathMin(4320, StringToInteger(value)));
    else if(key == "control_version")
       control.control_version = StringToInteger(value);
    else if(key == "event_mode")
@@ -545,6 +589,13 @@ int EffectiveMaxPositions(const MMControl &control)
   }
 
 //+------------------------------------------------------------------+
+int EffectiveMaxPositionHoldHours(const MMControl &control)
+  {
+   int hours = control.max_position_hold_hours >= 0 ? control.max_position_hold_hours : InpMaxPositionHoldHours;
+   return MathMin(hours, 4320);
+  }
+
+//+------------------------------------------------------------------+
 MMControl ReadControl()
   {
    MMControl control;
@@ -553,6 +604,8 @@ MMControl ReadControl()
       return control;
    ResetLastError();
    int handle = FileOpen(InpControlFile, FILE_READ | FILE_CSV | FILE_ANSI | FILE_SHARE_READ, ',');
+   if(handle == INVALID_HANDLE)
+      handle = FileOpen(InpControlFile, FILE_READ | FILE_CSV | FILE_ANSI | FILE_SHARE_READ | FILE_COMMON, ',');
    if(handle == INVALID_HANDLE)
       return control;
    control.loaded = true;
@@ -624,7 +677,7 @@ bool SpreadAcceptable(const string symbol, const double atr, const MMControl &co
 bool EvaluateStructureBreakout(const int index, const MMSnapshot &snapshot, MMSignal &signal)
   {
    SkSwing swings[];
-   if(SkRecentSwings(g_symbols[index], InpTimeframe, InpSwingK, InpSwingLookback, swings, 3) < 3)
+   if(SkRecentSwings(g_symbols[index], g_active_timeframe, InpSwingK, InpSwingLookback, swings, 3) < 3)
       return false;
    SkSwing newest = swings[0];
    SkSwing middle = swings[1];
@@ -913,6 +966,57 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
   }
 
 //+------------------------------------------------------------------+
+void ManageBreakEven(const int index, const MMSnapshot &snapshot)
+  {
+   if(!InpUseBreakEvenLock || InpBreakEvenTriggerAtr <= 0.0 || snapshot.atr <= 0.0)
+      return;
+   string symbol = g_symbols[index];
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   double buffer = MathMax(0, InpBreakEvenBufferPoints) * point;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != symbol)
+         continue;
+      bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      double open = PositionGetDouble(POSITION_PRICE_OPEN);
+      double current = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double favorable = buy ? current - open : open - current;
+      if(favorable < snapshot.atr * InpBreakEvenTriggerAtr)
+         continue;
+      double lock_price = buy ? open + buffer : open - buffer;
+      if(g_traders[index].ImproveStop(ticket, lock_price))
+         PrintFormat("[RISK] %s break-even lock improved #%I64u after %.2f ATR favorable move", symbol, ticket, favorable / snapshot.atr);
+     }
+  }
+
+//+------------------------------------------------------------------+
+void ManageTimeExits(const int index, const MMControl &control)
+  {
+   int max_hours = EffectiveMaxPositionHoldHours(control);
+   if(max_hours <= 0)
+      return;
+   string symbol = g_symbols[index];
+   datetime cutoff = TimeCurrent() - max_hours * 3600;
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != symbol)
+         continue;
+      if((datetime)PositionGetInteger(POSITION_TIME) <= cutoff)
+        {
+         PrintFormat("[EXIT] %s maximum holding period reached for #%I64u", symbol, ticket);
+         g_traders[index].CloseAll("maximum holding period");
+         break;
+        }
+     }
+  }
+
+//+------------------------------------------------------------------+
 void ManageTrailing(const int index, const MMSnapshot &snapshot)
   {
    if(InpTrailTriggerAtr <= 0.0 || InpTrailDistanceAtr <= 0.0)
@@ -941,6 +1045,24 @@ void ManageTrailing(const int index, const MMSnapshot &snapshot)
 bool EnforceGuards(const MMControl &control)
   {
    g_guard.Update();
+   if(InpCatastrophicEquityFloorPercent > 0.0 && !g_catastrophic_halted)
+     {
+      double floor_equity = g_start_balance * InpCatastrophicEquityFloorPercent / 100.0;
+      double equity = AccountInfoDouble(ACCOUNT_EQUITY);
+      if(g_start_balance > 0.0 && equity <= floor_equity)
+        {
+         g_catastrophic_halted = true;
+         PrintFormat("[RISK] catastrophic equity floor hit: equity %.2f <= %.2f (%.1f%% of start balance)",
+                     equity, floor_equity, InpCatastrophicEquityFloorPercent);
+        }
+     }
+   if(g_catastrophic_halted)
+     {
+      for(int i = 0; i < g_symbol_count; i++)
+         if(g_symbols[i] != "")
+            g_traders[i].CloseAll("catastrophic equity floor");
+      return false;
+     }
    if(control.kill_switch || control.news_block)
      {
       for(int i = 0; i < g_symbol_count; i++)
@@ -972,6 +1094,8 @@ void EvaluateAll(const MMControl &control)
       MMSnapshot snapshot;
       if(!ReadSnapshot(i, snapshot))
          continue;
+      ManageTimeExits(i, control);
+      ManageBreakEven(i, snapshot);
       ManageTrailing(i, snapshot);
       if(!control.enabled || control.news_block || control.kill_switch)
          continue;
@@ -996,7 +1120,7 @@ void WriteStatus(const MMControl &control)
       return;
    g_last_status_write = now;
    string json = StringFormat(
-      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"timeframe\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"catastrophic_halted\":%s,\"max_position_hold_hours\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
       TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
       AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
       control.enabled ? "true" : "false",
@@ -1004,9 +1128,10 @@ void WriteStatus(const MMControl &control)
       g_guard.Halted() ? "true" : "false",
       control.loaded ? "true" : "false",
       AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
-      TotalFloatingProfit(), TotalPositions(), g_symbols_key,
+      TotalFloatingProfit(), TotalPositions(), g_symbols_key, EnumToString(g_active_timeframe),
       control.risk_multiplier, control.ai_bias, control.control_version,
       EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control),
+      g_catastrophic_halted ? "true" : "false", EffectiveMaxPositionHoldHours(control),
       control.event_mode, control.event_key, EventPhaseName(control), control.event_usd_bias,
       control.event_type, control.event_symbols, control.event_source);
    FileWriteString(handle, json);
@@ -1042,6 +1167,21 @@ int OnInit()
       Print("[INIT] Invalid candlestick confirmation inputs");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpBreakEvenTriggerAtr < 0.0 || InpBreakEvenTriggerAtr > 10.0 || InpBreakEvenBufferPoints < 0)
+     {
+      Print("[INIT] Invalid break-even lock inputs");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpCatastrophicEquityFloorPercent < 0.0 || InpCatastrophicEquityFloorPercent > 90.0)
+     {
+      Print("[INIT] InpCatastrophicEquityFloorPercent must be between 0 and 90");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpMaxPositionHoldHours < 0 || InpMaxPositionHoldHours > 4320)
+     {
+      Print("[INIT] InpMaxPositionHoldHours must be between 0 and 4320 (6 months)");
+      return INIT_PARAMETERS_INCORRECT;
+     }
 
    for(int i = 0; i < MM_MAX_SYMBOLS; i++)
       ResetSlot(i);
@@ -1049,6 +1189,8 @@ int OnInit()
    g_clock.Init(InpServerTz, InpFixedGmtOffset);
 
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+   g_start_balance = balance;
+   g_catastrophic_halted = false;
    double dailyLimit = balance * InpMaxDailyLossPercent / 100.0;
    double maxLoss = balance * InpMaxDrawdownPercent / 100.0;
    float floatShield = (float)(balance * InpFloatShieldPercent / 100.0);
@@ -1056,11 +1198,12 @@ int OnInit()
                     SK_ZONE_UTC, 0, 0, maxLoss, floatShield, 0.0))
       return INIT_FAILED;
 
-   ConfigureSymbols(InpSymbols);
+   g_active_timeframe = InpTimeframe;
+   ConfigureSymbols(InpSymbols, InpTimeframe);
    if(!EventSetTimer(MathMax(1, InpTimerSeconds)))
       Print("[INIT] Timer unavailable; control and multi-symbol evaluation depend on chart ticks");
-   PrintFormat("[INIT] Money More EA initialized | symbols %d | trading fallback %s | daily guard %.2f | max guard %.2f",
-               g_symbol_count, InpEnableTrading ? "on" : "off", dailyLimit, maxLoss);
+   PrintFormat("[INIT] Money More EA initialized | symbols %d | timeframe %s | trading fallback %s | daily guard %.2f | max guard %.2f",
+               g_symbol_count, EnumToString(g_active_timeframe), InpEnableTrading ? "on" : "off", dailyLimit, maxLoss);
    return INIT_SUCCEEDED;
   }
 
@@ -1075,8 +1218,12 @@ void OnDeinit(const int reason)
 void OnTimer()
   {
    g_control = ReadControl();
-   ConfigureSymbols(g_control.symbols);
-   EnforceGuards(g_control);
+   ConfigureSymbols(g_control.symbols, EffectiveTimeframe(g_control));
+   if(!EnforceGuards(g_control))
+     {
+      WriteStatus(g_control);
+      return;
+     }
    EvaluateAll(g_control);
    WriteStatus(g_control);
   }

@@ -1466,3 +1466,22 @@ summary:hover {
     animation-iteration-count: 1 !important;
   }
 }
+
+.report-detail {
+  margin-top: 20px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  padding-top: 16px;
+}
+
+.balance-graph {
+  display: block;
+  max-width: 100%;
+  margin: 12px 0 18px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.deals-scroll {
+  max-height: 420px;
+  overflow-y: auto;
+}

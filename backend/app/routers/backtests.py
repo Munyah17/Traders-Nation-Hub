@@ -8,9 +8,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from ..config import DEFAULT_MT5_MQL5_ROOT, PROJECT_ROOT
+from ..services.tester_reports import report_detail, report_file, scan_reports
 
 router = APIRouter(prefix="/api/backtests", tags=["backtests"])
 
@@ -183,6 +185,28 @@ def get_job(job_id: str) -> dict:
     if not job:
         raise HTTPException(status_code=404, detail="backtest job not found")
     return public_job(job)
+
+
+@router.get("/reports")
+def list_reports() -> list[dict]:
+    return scan_reports()
+
+
+@router.get("/report")
+def get_report(path: str) -> dict:
+    detail = report_detail(path)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="tester report not found")
+    return detail
+
+
+@router.get("/report/file")
+def get_report_file(path: str, name: str) -> FileResponse:
+    target = report_file(path, name)
+    if target is None:
+        raise HTTPException(status_code=404, detail="report file not found")
+    media_type = "image/png" if target.suffix.lower() == ".png" else "text/plain"
+    return FileResponse(target, media_type=media_type)
 
 
 @router.get("")

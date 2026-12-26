@@ -16,6 +16,12 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
 ALLOWED_MARKET_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq"}
+ALLOWED_RESEARCH_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "D3", "W1", "D14", "D30", "MN1", "MN3", "MN6"}
+
+
+def validate_research_timeframe(timeframe: str) -> None:
+    if timeframe.upper() not in ALLOWED_RESEARCH_TIMEFRAMES:
+        raise HTTPException(status_code=400, detail="unsupported research timeframe")
 
 
 class IngestRequest(BaseModel):
@@ -130,6 +136,7 @@ def run_train_job(job_id: str, payload: TrainRequest) -> None:
 
 
 def validate_ingest(payload: IngestRequest) -> None:
+    validate_research_timeframe(payload.timeframe)
     if not payload.symbol.strip():
         raise HTTPException(status_code=400, detail="symbol is required")
     unknown = [source for source in payload.market_sources if source not in ALLOWED_MARKET_SOURCES]
@@ -140,6 +147,7 @@ def validate_ingest(payload: IngestRequest) -> None:
 
 
 def validate_train(payload: TrainRequest) -> None:
+    validate_research_timeframe(payload.timeframe)
     if payload.source not in ALLOWED_MARKET_SOURCES:
         raise HTTPException(status_code=400, detail="source must be one of yahoo, biquote, dukascopy, stooq")
     if not 4 <= payload.horizon_bars <= 256:

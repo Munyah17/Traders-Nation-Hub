@@ -20,6 +20,22 @@ Keep MQL5 source in this repository. Do not treat the terminal's copy as the pri
 
 The primary product goal is automated MetaTrader 5 trading supervised by the dashboard. Machine learning, candlestick analysis, macro data, and backtesting are means to improve the EA's automated entries, bias, and risk control—not separate research ends. Keep the EA deterministic and hard-limited, validate changes out-of-sample before enabling them by default, and never present unverified results as proof that the bot will make money.
 
+## Trading objective and capital-preservation priorities
+
+The primary product objective is profitable automated MT5 trading supervised by the dashboard. ML, fundamentals, economic-calendar analysis, candlestick patterns, and backtesting are tools for improving automated entries, directional bias, and risk control — not separate research ends in themselves.
+
+Priority order for trading behavior:
+
+1. Make money with validated, repeatable edges.
+2. Lock break-even before pursuing larger profit once a trade has moved meaningfully in favor.
+3. Preserve capital so the account survives to trade again.
+4. If break-even protection and normal risk controls fail, enforce a final catastrophic equity cutoff at 50% of starting equity. Existing stricter daily and maximum drawdown guards still apply first.
+5. Do not create a prediction-based exemption from the catastrophic floor. A suspected stop-loss sweep is not certainty; any exception must be an explicit user override, never an automated claim of confidence.
+
+Volatile high-impact event trading such as NFP must never run automatically. It requires either explicit bot configuration opt-in or explicit one-event approval backed by analysis and explanation.
+
+Supported execution timeframes are native MT5 periods from M1 through MN1 (including M1/M5/M15/M30/H1/H2/H4/H6/H12/D1/W1/MN1). MT5 does not natively provide 3-day, 14-day, 3-month, or 6-month chart periods. Treat those longer requests as research aggregations or maximum holding horizons, not native execution timeframes. Enforce a hard maximum position age of 4,320 hours (approximately six months); never design one-year trades.
+
 ## Verified local MetaTrader 5 environment
 
 - MetaEditor: `C:\Program Files\MetaTrader 5\MetaEditor64.exe`

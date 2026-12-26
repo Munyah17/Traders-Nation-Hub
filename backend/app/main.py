@@ -6,10 +6,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .db import init_db
+from .db import init_db, rows
 from .routers import accounts, ai, analytics, backtests, bots, event_trading, mt5, risk, training
 from .routers.analytics import collect_equity_snapshots
 from .services.ai_outcomes import evaluate_pending_outcomes
+from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
 
 app = FastAPI(title="Money More MT5 Control Plane", version="0.1.0")
@@ -39,6 +40,11 @@ app.add_middleware(
 async def startup() -> None:
     global collector_task, event_monitor_task, outcome_task
     init_db()
+    for bot in rows("SELECT * FROM bots"):
+        try:
+            write_bot_control_preserving(bot)
+        except Exception:
+            pass
     collector_task = asyncio.create_task(collect_equity_snapshots())
     event_monitor_task = asyncio.create_task(monitor_volatile_events())
     outcome_task = asyncio.create_task(evaluate_outcomes_loop())

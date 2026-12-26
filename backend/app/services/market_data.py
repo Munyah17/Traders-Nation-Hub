@@ -38,6 +38,8 @@ YAHOO_INTERVALS = {
     "M30": "30m",
     "H1": "1h",
     "D1": "1d",
+    "W1": "1wk",
+    "MN1": "1mo",
 }
 YAHOO_RANGES = {
     "M1": "7d",
@@ -46,7 +48,58 @@ YAHOO_RANGES = {
     "M30": "60d",
     "H1": "730d",
     "D1": "10y",
+    "W1": "10y",
+    "MN1": "10y",
 }
+CUSTOM_BAR_AGGREGATIONS = {
+    "H2": ("H1", "2h"),
+    "H4": ("H1", "4h"),
+    "H6": ("H1", "6h"),
+    "H12": ("H1", "12h"),
+    "D3": ("D1", "3D"),
+    "D14": ("D1", "14D"),
+    "D30": ("D1", "30D"),
+    "MN3": ("D1", "3MS"),
+    "MN6": ("D1", "6MS"),
+}
+
+
+def aggregate_ohlc_records(records: list[dict], timeframe: str, rule: str) -> list[dict]:
+    """Aggregate already-ingested lower-timeframe bars into custom research bars."""
+    if not records:
+        return []
+    frame = pd.DataFrame(records)
+    frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
+    for column in ("open", "high", "low", "close", "volume", "tick_volume"):
+        frame[column] = pd.to_numeric(frame[column], errors="coerce")
+    frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
+    frame = frame.drop_duplicates(subset=["timestamp"], keep="last").sort_values("timestamp").set_index("timestamp")
+    grouped = frame.resample(rule, label="left", closed="left").agg({
+        "open": "first",
+        "high": "max",
+        "low": "min",
+        "close": "last",
+        "volume": "sum",
+        "tick_volume": "sum",
+    }).dropna(subset=["open", "high", "low", "close"])
+    template = records[-1]
+    result = []
+    for stamp, item in grouped.iterrows():
+        result.append({
+            "source": template.get("source", ""),
+            "symbol": template.get("symbol", "").upper(),
+            "source_symbol": template.get("source_symbol", template.get("symbol", "")),
+            "timeframe": timeframe.upper(),
+            "timestamp": utc_iso(stamp),
+            "open": float(item["open"]),
+            "high": float(item["high"]),
+            "low": float(item["low"]),
+            "close": float(item["close"]),
+            "volume": float(item.get("volume") or 0.0),
+            "tick_volume": float(item.get("tick_volume") or 0.0),
+        })
+    return result
+
 YAHOO_SYMBOL_MAP = {
     "XAUUSD": "GC=F",
     "XAU/USD": "GC=F",
@@ -58,8 +111,18 @@ PANDAS_RULES = {
     "M15": "15min",
     "M30": "30min",
     "H1": "1h",
+    "H2": "2h",
     "H4": "4h",
+    "H6": "6h",
+    "H12": "12h",
     "D1": "1D",
+    "D3": "3D",
+    "W1": "1W",
+    "D14": "14D",
+    "D30": "30D",
+    "MN1": "1MS",
+    "MN3": "3MS",
+    "MN6": "6MS",
 }
 DEFAULT_FRED_SERIES = {
     "DGS2": "US 2-year Treasury constant maturity yield",
@@ -292,8 +355,13 @@ def upsert_economic_events(records: list[dict]) -> int:
 
 
 def fetch_biquote_ohlc(symbol: str, timeframe: str, limit: int = 1000) -> list[dict]:
-    interval = BIQUOTE_INTERVALS.get(timeframe.upper())
+    selected_timeframe = timeframe.upper()
+    interval = BIQUOTE_INTERVALS.get(selected_timeframe)
     if not interval:
+        aggregation = CUSTOM_BAR_AGGREGATIONS.get(selected_timeframe)
+        if aggregation:
+            base_timeframe, rule = aggregation
+            return aggregate_ohlc_records(fetch_biquote_ohlc(symbol, base_timeframe, limit), selected_timeframe, rule)
         raise RuntimeError(f"biquote does not support timeframe {timeframe}")
     payload = http_get(
         f"{BIQUOTE_BASE}/api/{symbol.upper()}/ohlc",
@@ -332,11 +400,16 @@ def yahoo_symbol_for(symbol: str) -> str:
 
 
 def fetch_yahoo_ohlc(symbol: str, timeframe: str, range_override: str | None = None) -> list[dict]:
-    interval = YAHOO_INTERVALS.get(timeframe.upper())
+    selected_timeframe = timeframe.upper()
+    interval = YAHOO_INTERVALS.get(selected_timeframe)
     if not interval:
-        raise RuntimeError(f"yahoo ingestion does not support timeframe {timeframe}; use biquote or aggregate H1")
+        aggregation = CUSTOM_BAR_AGGREGATIONS.get(selected_timeframe)
+        if aggregation:
+            base_timeframe, rule = aggregation
+            return aggregate_ohlc_records(fetch_yahoo_ohlc(symbol, base_timeframe, range_override), selected_timeframe, rule)
+        raise RuntimeError(f"yahoo ingestion does not support timeframe {timeframe}")
     source_symbol = yahoo_symbol_for(symbol)
-    selected_range = range_override or YAHOO_RANGES.get(timeframe.upper(), "1mo")
+    selected_range = range_override or YAHOO_RANGES.get(selected_timeframe, "1mo")
     payload = http_get(
         f"{YAHOO_CHART_BASE}/{source_symbol}",
         params={"range": selected_range, "interval": interval, "includePrePost": "false"},

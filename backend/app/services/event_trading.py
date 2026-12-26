@@ -350,9 +350,11 @@ def analyze_event(event: dict, symbol: str = "XAUUSD") -> dict:
     if bias["bias"] != "neutral" and surprise is not None:
         confidence = min(0.78, 0.56 + min(0.20, abs(float(surprise)) / max(float(spec["threshold"]), 0.0001) * 0.04))
     if phase in {"upcoming", "pre-release-blackout"} and actual is None:
+        positive_effect = "weakens" if spec.get("inverse") else "supports"
+        negative_effect = "supports" if spec.get("inverse") else "weakens"
         scenario_text = (
-            f"Conditional plan: a positive surprise above {spec['threshold']:g} usually supports USD, "
-            "which is normally bearish for XAUUSD/EURUSD and bullish for USD-base pairs; a negative surprise reverses that mapping. "
+            f"Conditional plan: a positive surprise above {spec['threshold']:g} usually {positive_effect} USD, "
+            f"while a negative surprise usually {negative_effect} USD. USD strength is normally bearish for XAUUSD/EURUSD and bullish for USD-base pairs; USD weakness reverses that mapping. "
             "No event direction is tradable until the actual release is published."
         )
     elif bias["bias"] == "neutral":

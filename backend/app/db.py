@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS bots (
     max_drawdown_percent REAL NOT NULL DEFAULT 6.0,
     max_positions INTEGER NOT NULL DEFAULT 2,
     max_spread_points INTEGER NOT NULL DEFAULT 350,
+    max_position_hold_hours INTEGER NOT NULL DEFAULT 4320,
     volatile_events_enabled INTEGER NOT NULL DEFAULT 0,
     volatile_event_risk_percent REAL NOT NULL DEFAULT 0.25,
     volatile_event_max_spread_points INTEGER NOT NULL DEFAULT 250,
@@ -227,6 +228,8 @@ def init_db() -> None:
         bot_columns = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
         if "magic" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN magic INTEGER NOT NULL DEFAULT 90241001")
+        if "max_position_hold_hours" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN max_position_hold_hours INTEGER NOT NULL DEFAULT 4320")
         if "volatile_events_enabled" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN volatile_events_enabled INTEGER NOT NULL DEFAULT 0")
         if "volatile_event_risk_percent" not in bot_columns:

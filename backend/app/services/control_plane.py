@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import tempfile
 import time
 from pathlib import Path
@@ -13,6 +14,11 @@ EA_STALE_AFTER_SECONDS = 90
 
 def files_root() -> Path:
     return Path(os.environ.get("MT5_FILES_ROOT", str(DEFAULT_MT5_FILES)))
+
+
+def common_files_root() -> Path:
+    default = Path.home() / "AppData" / "Roaming" / "MetaQuotes" / "Terminal" / "Common" / "Files"
+    return Path(os.environ.get("MT5_COMMON_FILES_ROOT", str(default)))
 
 
 def control_path(name: str = CONTROL_FILE_NAME, root: Path | None = None) -> Path:
@@ -56,6 +62,8 @@ def write_control_file(
     symbols: list[str],
     risk_percent: float | None = None,
     max_spread_points: int | None = None,
+    max_position_hold_hours: int | None = None,
+    timeframe: str | None = None,
     event_fields: dict | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
@@ -79,6 +87,10 @@ def write_control_file(
         values.append(("risk_percent", f"{max(0.0, min(5.0, risk_percent)):.2f}"))
     if max_spread_points is not None:
         values.append(("max_spread_points", str(max(0, max_spread_points))))
+    if max_position_hold_hours is not None:
+        values.append(("max_position_hold_hours", str(max(0, min(4320, max_position_hold_hours)))))
+    if timeframe:
+        values.append(("timeframe", timeframe.upper()))
     if event_fields:
         for key in (
             "event_mode", "event_key", "event_title", "event_type", "event_pre_start_utc",
@@ -94,6 +106,12 @@ def write_control_file(
         with os.fdopen(fd, "w", encoding="ascii", newline="") as handle:
             handle.write(content)
         os.replace(temp_name, target)
+        try:
+            common_root = common_files_root()
+            common_root.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(target, common_root / target.name)
+        except OSError:
+            pass
     finally:
         if os.path.exists(temp_name):
             os.unlink(temp_name)
@@ -136,6 +154,7 @@ def write_bot_control(
         symbols = []
     risk_percent = bot.get("max_risk_percent")
     max_spread = bot.get("max_spread_points")
+    max_hold_hours = bot.get("max_position_hold_hours")
     from .event_trading import build_event_control
 
     event_fields = build_event_control(bot)
@@ -149,6 +168,8 @@ def write_bot_control(
         symbols=symbols,
         risk_percent=float(risk_percent) if risk_percent is not None else None,
         max_spread_points=int(max_spread) if max_spread is not None else None,
+        max_position_hold_hours=int(max_hold_hours) if max_hold_hours is not None else None,
+        timeframe=bot.get("timeframe"),
         event_fields=event_fields,
         name=bot.get("control_file") or CONTROL_FILE_NAME,
         root=bot_files_root(bot),
@@ -208,7 +229,7 @@ def bot_runtime(bot: dict, *, stale_after_seconds: int = EA_STALE_AFTER_SECONDS)
         result["acknowledged"] = bool(result["ea_connected"] and int(applied) >= written)
     for key in (
         "enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent",
-        "max_spread_points", "event_mode", "event_key", "event_usd_bias", "event_phase",
+        "timeframe", "max_spread_points", "catastrophic_halted", "max_position_hold_hours", "event_mode", "event_key", "event_usd_bias", "event_phase",
     ):
         if key in payload:
             result[f"ea_{key}"] = payload[key]

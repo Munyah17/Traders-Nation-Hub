@@ -440,8 +440,14 @@ def feature_importance_report(model: Pipeline | None, evaluation: tuple[np.ndarr
 
 
 def timeframe_minutes(timeframe: str) -> float:
+    selected = timeframe.upper()
+    if selected == "W1":
+        return 10080.0
+    month_match = re.fullmatch(r"MN(\d+(?:\.\d+)?)", selected)
+    if month_match:
+        return float(month_match.group(1)) * 43200.0
     units = {"M": 1.0, "H": 60.0, "D": 1440.0}
-    match = re.fullmatch(r"([MHD])(\d+(?:\.\d+)?)", timeframe.upper())
+    match = re.fullmatch(r"([MHD])(\d+(?:\.\d+)?)", selected)
     if not match:
         return 0.0
     unit, value = match.groups()

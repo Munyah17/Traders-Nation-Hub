@@ -19,7 +19,7 @@ const emptyAccount = {
 }
 
 const EXECUTION_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'W1', 'MN1']
-const RESEARCH_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'D3', 'W1']
+const RESEARCH_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'D3', 'W1', 'D14', 'D30', 'MN1', 'MN3', 'MN6']
 
 const emptyBot = {
   account_id: '',
@@ -38,6 +38,7 @@ const emptyBot = {
 const navigation = [
   { id: 'overview', label: 'Overview', hint: 'System state' },
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
+  { id: 'trades', label: 'Trades Analytics', hint: 'MT5 trade history' },
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
@@ -58,6 +59,11 @@ const pageCopy = {
     eyebrow: 'Performance',
     title: 'Revenue Analytics',
     description: 'Observed equity movement, floating P&L, drawdown, and terminal snapshot history.',
+  },
+  trades: {
+    eyebrow: 'Trade History',
+    title: 'Trades Analytics',
+    description: 'Real account positions, deals, balance progression, and profit attribution reported by the expert advisor.',
   },
   accounts: {
     eyebrow: 'Infrastructure',
@@ -149,6 +155,14 @@ function formatPercent(value, signed = false) {
   const numeric = numericValue(value)
   if (numeric === null) return '—'
   return `${signed && numeric > 0 ? '+' : ''}${percentFormatter.format(numeric)}%`
+}
+
+function formatHoldHours(value) {
+  const hours = numericValue(value)
+  if (hours === null) return '—'
+  if (hours >= 2160) return `${hours % 720 === 0 ? hours / 720 : (hours / 720).toFixed(1)}mo (${hours}h)`
+  if (hours >= 24) return `${hours % 24 === 0 ? hours / 24 : (hours / 24).toFixed(1)}d (${hours}h)`
+  return `${hours}h`
 }
 
 function formatAxisMoney(value, range) {
@@ -415,6 +429,9 @@ function App() {
   const [lastUpdated, setLastUpdated] = useState(null)
   const [accountForm, setAccountForm] = useState(emptyAccount)
   const [botForm, setBotForm] = useState(emptyBot)
+  const [horizonPresets, setHorizonPresets] = useState([])
+  const [holdingHorizon, setHoldingHorizon] = useState('custom')
+  const [catastrophicOverrideForm, setCatastrophicOverrideForm] = useState({ reason: '', hours: 4 })
   const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false })
   const [aiStatus, setAiStatus] = useState(null)
   const [aiProviders, setAiProviders] = useState([])
@@ -423,6 +440,7 @@ function App() {
   const [compileResult, setCompileResult] = useState(null)
   const [backtestJobs, setBacktestJobs] = useState([])
   const [testerReports, setTesterReports] = useState([])
+  const [tradesLive, setTradesLive] = useState(null)
   const [selectedReportId, setSelectedReportId] = useState('')
   const [reportDetail, setReportDetail] = useState(null)
   const [trainingStatus, setTrainingStatus] = useState(null)
@@ -476,9 +494,10 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
+      safe(api.get('/api/bots/horizons'), { presets: [] }),
       safe(api.get('/api/ai/decisions'), []),
       safe(api.get('/api/risk/events'), []),
       safe(api.get('/api/risk'), null),
@@ -495,9 +514,11 @@ function App() {
       safe(api.get('/api/ai/status'), null),
       safe(api.get('/api/ai/providers'), { presets: [] }),
       safe(api.get('/api/ai/scorecard'), []),
+      safe(api.get('/api/trades/live'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
+    setHorizonPresets(nextHorizons?.presets || [])
     setDecisions(nextDecisions || [])
     setEvents(nextEvents || [])
     setRisk(nextRisk)
@@ -515,6 +536,7 @@ function App() {
     setAiStatus(nextAiStatus)
     setAiProviders(nextAiProviders?.presets || [])
     setAiScorecard(nextAiScorecard || [])
+    setTradesLive(nextTradesLive)
     setEventForm((current) => {
       const next = { ...current }
       const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
@@ -762,11 +784,24 @@ function App() {
     }, 'Account saved.')
   }
 
+  function applyHorizonPreset(value) {
+    setHoldingHorizon(value)
+    const preset = horizonPresets.find((item) => item.id === value)
+    if (!preset) return
+    setBotForm((current) => ({
+      ...current,
+      timeframe: preset.timeframe,
+      strategy_mode: preset.strategy_mode,
+      max_position_hold_hours: preset.max_position_hold_hours,
+    }))
+  }
+
   async function createBot(event) {
     event.preventDefault()
     await runAction('create-bot', async () => {
       await api.post('/api/bots', {
         ...botForm,
+        holding_horizon: holdingHorizon === 'custom' ? null : holdingHorizon,
         account_id: botForm.account_id ? Number(botForm.account_id) : null,
         symbols: botForm.symbols.split(',').map((item) => item.trim()).filter(Boolean),
         max_risk_percent: Number(botForm.max_risk_percent),
@@ -922,10 +957,28 @@ function App() {
     })
   }
 
+  function updateCatastrophicOverride(enabled) {
+    requestConfirmation({
+      eyebrow: 'Manual liquidity-sweep exception',
+      title: enabled ? 'Allow a time-boxed catastrophic-floor exception?' : 'Clear the catastrophic-floor exception?',
+      message: enabled
+        ? 'This is a manual override only. The EA will not automatically decide that a drawdown is a stop-loss sweep. The exception expires automatically and must never be treated as proof that a losing trade will recover.'
+        : 'The 50% catastrophic equity floor returns to its normal deterministic behavior.',
+      confirmLabel: enabled ? 'Enable Timed Exception' : 'Clear Exception',
+      tone: enabled ? 'danger' : 'warning',
+      action: () => runAction(enabled ? 'catastrophic-override-on' : 'catastrophic-override-off', () => api.post('/api/risk/catastrophic-override', {
+        enabled,
+        reason: catastrophicOverrideForm.reason,
+        hours: Number(catastrophicOverrideForm.hours),
+      }), enabled ? 'Timed catastrophic-floor exception enabled.' : 'Catastrophic-floor exception cleared.'),
+    })
+  }
+
   const runningBots = bots.filter((bot) => bot.status === 'running').length
   const connectedAccounts = accounts.filter((account) => ['connected', 'mcp-connected'].includes(account.status)).length
   const currentPage = pageCopy[tab]
   const recentRiskEvents = events.filter((event) => ['critical', 'warning'].includes(event.severity)).slice(0, 5)
+  const catastrophicOverride = risk?.catastrophic_override || {}
   const revenueSummary = revenueAnalytics?.summary || {}
   const revenueSeries = Array.isArray(revenueAnalytics?.series) ? revenueAnalytics.series : []
   const recentRevenueSnapshots = revenueSeries.slice(-10).reverse()
@@ -1194,7 +1247,7 @@ function App() {
                         <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
                         <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>
                         <span>Positions <strong>{bot.max_positions}</strong></span>
-                        <span>Max hold <strong>{`${bot.max_position_hold_hours ?? 4320}h`}</strong></span>
+                        <span>Max hold <strong>{formatHoldHours(bot.max_position_hold_hours ?? 4320)}</strong></span>
                       </div>
                     </div>
                     <div className="bot-actions">
@@ -1219,12 +1272,18 @@ function App() {
               <Field label="Name"><input required name="bot-name" autoComplete="off" spellCheck={false} value={botForm.name} onChange={(e) => setBotForm({ ...botForm, name: e.target.value })} /></Field>
               <Field label="Account"><select name="bot-account" autoComplete="off" value={botForm.account_id} onChange={(e) => setBotForm({ ...botForm, account_id: e.target.value })}><option value="">Unassigned</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.label} ({account.login})</option>)}</select></Field>
               <Field label="Symbols, Comma Separated"><input name="bot-symbols" autoComplete="off" spellCheck={false} value={botForm.symbols} onChange={(e) => setBotForm({ ...botForm, symbols: e.target.value })} /></Field>
+              <Field label="Holding Horizon" hint="Multi-day and multi-month presets use a native MT5 execution timeframe plus a hard time exit. They are not fake custom chart periods.">
+                <select name="holding-horizon" autoComplete="off" value={holdingHorizon} onChange={(e) => applyHorizonPreset(e.target.value)}>
+                  <option value="custom">Custom native timeframe</option>
+                  {horizonPresets.map((preset) => <option key={preset.id} value={preset.id}>{preset.label} — {preset.timeframe}, {formatHoldHours(preset.max_position_hold_hours)}</option>)}
+                </select>
+              </Field>
               <div className="form-row">
-                <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => setBotForm({ ...botForm, timeframe: e.target.value })}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, timeframe: e.target.value }) }}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
               </div>
               <div className="form-row">
-                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => setBotForm({ ...botForm, strategy_mode: e.target.value })}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
+                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
               </div>
               <div className="form-row">
                 <Field label="Risk per Trade %"><input name="risk-per-trade" type="number" step="0.1" min="0.1" max="2" inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
@@ -1235,7 +1294,7 @@ function App() {
                 <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
               </div>
               <div className="form-row">
-                <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; time exits cannot be disabled."><input name="max-hold-hours" type="number" min="1" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => setBotForm({ ...botForm, max_position_hold_hours: e.target.value })} /></Field>
+                <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; time exits cannot be disabled."><input name="max-hold-hours" type="number" min="1" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, max_position_hold_hours: e.target.value }) }} /></Field>
               </div>
               <button type="submit" className="primary" disabled={busy === 'create-bot'}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
             </form>
@@ -1724,6 +1783,210 @@ function App() {
           </section>
         )}
 
+        {tab === 'trades' && (
+          <section className="page-grid" aria-label="Trades analytics">
+            {!tradesLive?.available ? (
+              <section className="panel wide">
+                <div className="panel-header">
+                  <div>
+                    <h2>Trades Analytics</h2>
+                    <p>Real account trade history reported by the expert advisor.</p>
+                  </div>
+                  <Pill tone="muted">Waiting</Pill>
+                </div>
+                <EmptyState title="No trade data reported yet">
+                  {tradesLive?.message || 'The backend has not received a trades report. Start MetaTrader 5 with the MoneyMoreAutonomousEA attached to a chart; the EA reads the account deal and position history and reports it here within seconds, including trades opened before the EA started.'}
+                </EmptyState>
+              </section>
+            ) : (
+              <>
+                <div className="stats-grid">
+                  <Card title="Equity" value={formatAccountMoney(tradesLive.equity)} detail={`Balance ${formatAccountMoney(tradesLive.balance)} · ${tradesLive.currency || 'account currency'}`} tone="neutral" />
+                  <Card title="Floating P&L" value={formatSignedAccountMoney(tradesLive.floating_profit)} detail={`${(tradesLive.positions || []).length} open ${(tradesLive.positions || []).length === 1 ? 'position' : 'positions'}`} tone={signedTone(tradesLive.floating_profit)} />
+                  <Card title="Net Profit (closed)" value={formatSignedAccountMoney(tradesLive.analytics?.net_profit)} detail={`${tradesLive.analytics?.closed_trades ?? 0} closed trades · profit factor ${tradesLive.analytics?.profit_factor ?? '—'}`} tone={signedTone(tradesLive.analytics?.net_profit)} />
+                  <Card title="Win Rate" value={tradesLive.analytics?.win_rate === null || tradesLive.analytics?.win_rate === undefined ? '—' : `${tradesLive.analytics.win_rate}%`} detail={`${tradesLive.analytics?.winners ?? 0} winners · ${tradesLive.analytics?.losers ?? 0} losers`} tone={tradesLive.analytics?.win_rate >= 50 ? 'good' : 'neutral'} />
+                  <Card title="Best Trade" value={formatSignedAccountMoney(tradesLive.analytics?.best_trade)} detail="largest single closed profit" tone="good" />
+                  <Card title="Worst Trade" value={formatSignedAccountMoney(tradesLive.analytics?.worst_trade)} detail="largest single closed loss" tone={tradesLive.analytics?.worst_trade < 0 ? 'bad' : 'neutral'} />
+                </div>
+
+                <section className="panel wide">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Balance Progression</h2>
+                      <p>Running balance reconstructed from every deal in the account history, exactly as the terminal records it.</p>
+                    </div>
+                    <Pill tone={tradesLive.fresh ? 'good' : 'warn'}>{tradesLive.fresh ? `live · account ${tradesLive.account}` : `stale report · account ${tradesLive.account ?? 'unknown'}`}</Pill>
+                  </div>
+                  {(tradesLive.balance_progression || []).length > 1 ? (
+                    <EquityChart series={tradesLive.balance_progression.map((point) => ({ timestamp: point.time, equity: point.balance }))} />
+                  ) : (
+                    <EmptyState title="Not enough deal history">At least two deals are required before the balance progression can be drawn.</EmptyState>
+                  )}
+                </section>
+
+                <section className="panel wide">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Open Positions</h2>
+                      <p>Positions currently open in the terminal, with live floating profit.</p>
+                    </div>
+                    <Pill>{(tradesLive.positions || []).length}</Pill>
+                  </div>
+                  {(tradesLive.positions || []).length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <caption>Open positions as reported by the expert advisor</caption>
+                        <thead>
+                          <tr><th scope="col">Ticket</th><th scope="col">Symbol</th><th scope="col">Type</th><th scope="col">Volume</th><th scope="col">Open Time</th><th scope="col">Open Price</th><th scope="col">Current Price</th><th scope="col">S/L</th><th scope="col">T/P</th><th scope="col">Profit</th></tr>
+                        </thead>
+                        <tbody>
+                          {tradesLive.positions.map((position) => (
+                            <tr key={position.ticket}>
+                              <td translate="no">{position.ticket}</td>
+                              <td><strong translate="no">{position.symbol}</strong></td>
+                              <td><Pill tone={position.type === 'buy' ? 'good' : 'bad'}>{position.type}</Pill></td>
+                              <td>{position.volume}</td>
+                              <td translate="no">{position.open_time}</td>
+                              <td translate="no">{position.open_price}</td>
+                              <td translate="no">{position.current_price}</td>
+                              <td translate="no">{position.sl || '—'}</td>
+                              <td translate="no">{position.tp || '—'}</td>
+                              <td className={position.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(position.profit)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No open positions">The account has no open positions at the time of the last report.</EmptyState>}
+                </section>
+
+                <section className="panel wide">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Closed Trades</h2>
+                      <p>Round-trip positions reconstructed from deal history: entry deal paired with its closing deal.</p>
+                    </div>
+                    <Pill>{(tradesLive.round_trips || []).filter((trip) => trip.closed).length}</Pill>
+                  </div>
+                  {(tradesLive.round_trips || []).some((trip) => trip.closed) ? (
+                    <div className="table-wrap deals-scroll">
+                      <table>
+                        <caption>Closed round-trip trades in chronological order</caption>
+                        <thead>
+                          <tr><th scope="col">Position</th><th scope="col">Symbol</th><th scope="col">Direction</th><th scope="col">Volume</th><th scope="col">Open Time</th><th scope="col">Open Price</th><th scope="col">Close Time</th><th scope="col">Close Price</th><th scope="col">Swap</th><th scope="col">Commission</th><th scope="col">Profit</th></tr>
+                        </thead>
+                        <tbody>
+                          {tradesLive.round_trips.filter((trip) => trip.closed).map((trip) => (
+                            <tr key={trip.position_id}>
+                              <td translate="no">{trip.position_id}</td>
+                              <td><strong translate="no">{trip.symbol}</strong></td>
+                              <td><Pill tone={trip.direction === 'buy' ? 'good' : 'bad'}>{trip.direction}</Pill></td>
+                              <td>{trip.volume}</td>
+                              <td translate="no">{trip.open_time}</td>
+                              <td translate="no">{trip.open_price}</td>
+                              <td translate="no">{trip.close_time}</td>
+                              <td translate="no">{trip.close_price}</td>
+                              <td>{formatSignedAccountMoney(trip.swap)}</td>
+                              <td>{formatSignedAccountMoney(trip.commission)}</td>
+                              <td className={trip.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(trip.profit)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No closed trades yet">Closed positions will appear here once deals with matching entry and exit records exist in the account history.</EmptyState>}
+                </section>
+
+                <section className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Profit by Symbol</h2>
+                      <p>Closed-trade profit attribution per instrument.</p>
+                    </div>
+                    <Pill>{(tradesLive.analytics?.by_symbol || []).length}</Pill>
+                  </div>
+                  {(tradesLive.analytics?.by_symbol || []).length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <caption>Closed profit and win count per symbol</caption>
+                        <thead>
+                          <tr><th scope="col">Symbol</th><th scope="col">Trades</th><th scope="col">Wins</th><th scope="col">Net Profit</th></tr>
+                        </thead>
+                        <tbody>
+                          {tradesLive.analytics.by_symbol.map((row) => (
+                            <tr key={row.symbol}>
+                              <td><strong translate="no">{row.symbol}</strong></td>
+                              <td>{row.trades}</td>
+                              <td>{row.wins}</td>
+                              <td className={row.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(row.profit)}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No symbol attribution yet">Requires at least one closed trade.</EmptyState>}
+                </section>
+
+                <section className="panel">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Report Provenance</h2>
+                      <p>Where this data comes from and how current it is.</p>
+                    </div>
+                    <Pill tone={tradesLive.fresh ? 'good' : 'warn'}>{tradesLive.fresh ? 'Fresh' : 'Stale'}</Pill>
+                  </div>
+                  <dl className="kv">
+                    <div><dt>Account</dt><dd translate="no">{tradesLive.account ?? '—'}</dd></div>
+                    <div><dt>Server</dt><dd translate="no">{tradesLive.server || '—'}</dd></div>
+                    <div><dt>Report time</dt><dd translate="no">{tradesLive.timestamp || '—'}</dd></div>
+                    <div><dt>Report age</dt><dd>{tradesLive.age_seconds != null ? `${Math.round(tradesLive.age_seconds)}s` : '—'}</dd></div>
+                    <div><dt>Deals ingested</dt><dd>{(tradesLive.deals || []).length}</dd></div>
+                    <div><dt>Margin level</dt><dd>{tradesLive.margin_level != null ? `${tradesLive.margin_level}%` : '—'}</dd></div>
+                  </dl>
+                </section>
+
+                <section className="panel wide">
+                  <div className="panel-header">
+                    <div>
+                      <h2>Deal History</h2>
+                      <p>Every deal in the account history exactly as MetaTrader 5 records it — the raw entries behind the tables above.</p>
+                    </div>
+                    <Pill>{(tradesLive.deals || []).length}</Pill>
+                  </div>
+                  {(tradesLive.deals || []).length ? (
+                    <div className="table-wrap deals-scroll">
+                      <table>
+                        <caption>Complete account deal history in terminal server time</caption>
+                        <thead>
+                          <tr><th scope="col">Time</th><th scope="col">Ticket</th><th scope="col">Position</th><th scope="col">Symbol</th><th scope="col">Type</th><th scope="col">Direction</th><th scope="col">Volume</th><th scope="col">Price</th><th scope="col">Swap</th><th scope="col">Commission</th><th scope="col">Profit</th><th scope="col">Comment</th></tr>
+                        </thead>
+                        <tbody>
+                          {[...tradesLive.deals].reverse().map((deal) => (
+                            <tr key={deal.ticket}>
+                              <td translate="no">{deal.time}</td>
+                              <td translate="no">{deal.ticket}</td>
+                              <td translate="no">{deal.position_id || '—'}</td>
+                              <td translate="no">{deal.symbol || '—'}</td>
+                              <td><Pill tone={deal.type === 'buy' ? 'good' : deal.type === 'sell' ? 'bad' : 'neutral'}>{deal.type}</Pill></td>
+                              <td>{deal.entry || '—'}</td>
+                              <td>{deal.volume || '—'}</td>
+                              <td translate="no">{deal.price || '—'}</td>
+                              <td>{formatSignedAccountMoney(deal.swap)}</td>
+                              <td>{formatSignedAccountMoney(deal.commission)}</td>
+                              <td className={deal.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(deal.profit)}</td>
+                              <td translate="no">{deal.comment || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No deals in report">The EA report contains no deal entries.</EmptyState>}
+                </section>
+              </>
+            )}
+          </section>
+        )}
+
         {tab === 'risk' && (
           <section className="page-grid" aria-label="Risk controls">
             <section className="panel danger-panel">
@@ -1738,6 +2001,26 @@ function App() {
               <div className="actions">
                 <button type="button" className="danger" disabled={risk?.global_kill_switch === true || busy === 'kill-on'} onClick={() => updateKillSwitch(true)}>{busy === 'kill-on' ? 'Engaging…' : 'Engage Kill Switch'}</button>
                 <button type="button" disabled={risk?.global_kill_switch === false || busy === 'kill-off'} onClick={() => updateKillSwitch(false)}>{busy === 'kill-off' ? 'Clearing…' : 'Clear Kill Switch'}</button>
+              </div>
+            </section>
+
+            <section className="panel danger-panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Catastrophic Floor Exception</h2>
+                  <p>Manual-only, reasoned, and time-boxed liquidity-sweep exception.</p>
+                </div>
+                <Pill tone={catastrophicOverride.active ? 'bad' : 'good'}>{catastrophicOverride.active ? 'Active' : 'Off'}</Pill>
+              </div>
+              <p>The EA does not automatically assume that a drawdown is a stop-loss sweep. While active, this manual exception suspends the normal drawdown/floating-loss exits so a manually reviewed position can remain open, but the final 50% equity floor, kill switch, and news block still apply. The normal protections resume when the timer expires. It must be enabled before the normal drawdown exits close the position; it cannot recover a position after it has already been closed.</p>
+              {catastrophicOverride.active && (
+                <p><strong>Active until:</strong> {formatEventTime(catastrophicOverride.expires_at)}<br /><strong>Reason:</strong> {catastrophicOverride.reason || '—'}</p>
+              )}
+              <Field label="Manual Reason"><textarea rows="3" autoComplete="off" value={catastrophicOverrideForm.reason} onChange={(e) => setCatastrophicOverrideForm({ ...catastrophicOverrideForm, reason: e.target.value })} placeholder="Example: liquidity sweep below London low with structure still intact; reviewed spread, news, and position thesis manually" /></Field>
+              <Field label="Exception Hours, Maximum 24"><input type="number" min="0.25" max="24" step="0.25" inputMode="decimal" autoComplete="off" value={catastrophicOverrideForm.hours} onChange={(e) => setCatastrophicOverrideForm({ ...catastrophicOverrideForm, hours: e.target.value })} /></Field>
+              <div className="actions">
+                <button type="button" className="danger" disabled={busy === 'catastrophic-override-on'} onClick={() => updateCatastrophicOverride(true)}>{busy === 'catastrophic-override-on' ? 'Enabling…' : catastrophicOverride.active ? 'Renew Exception' : 'Enable Timed Exception'}</button>
+                <button type="button" disabled={!catastrophicOverride.enabled || busy === 'catastrophic-override-off'} onClick={() => updateCatastrophicOverride(false)}>{busy === 'catastrophic-override-off' ? 'Clearing…' : 'Clear Exception'}</button>
               </div>
             </section>
 

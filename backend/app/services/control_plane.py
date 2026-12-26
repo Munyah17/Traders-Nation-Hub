@@ -51,6 +51,17 @@ def written_control_version(name: str = CONTROL_FILE_NAME) -> int:
     return int(get_setting(f"control_version_written:{name}", "0") or "0")
 
 
+def catastrophic_override_state() -> dict:
+    enabled = get_setting("catastrophic_override_enabled", "0") == "1"
+    try:
+        expiry = int(float(get_setting("catastrophic_override_expiry", "0") or "0"))
+    except ValueError:
+        expiry = 0
+    reason = get_setting("catastrophic_override_reason", "") or ""
+    active = bool(enabled and expiry > int(time.time()))
+    return {"enabled": enabled, "active": active, "expiry": expiry if enabled else 0, "reason": reason}
+
+
 def write_control_file(
     *,
     enabled: bool,
@@ -94,6 +105,11 @@ def write_control_file(
         values.append(("timeframe", timeframe.upper()))
     if strategy_mode:
         values.append(("strategy_mode", strategy_mode.lower()))
+    override = catastrophic_override_state()
+    values.append(("catastrophic_override", "1" if override["active"] else "0"))
+    values.append(("catastrophic_override_expiry_utc", str(override["expiry"] if override["active"] else 0)))
+    if override["active"] and override["reason"]:
+        values.append(("catastrophic_override_reason", override["reason"].replace(",", " ").replace("\n", " ")[:100]))
     if event_fields:
         for key in (
             "event_mode", "event_key", "event_title", "event_type", "event_pre_start_utc",
@@ -233,7 +249,7 @@ def bot_runtime(bot: dict, *, stale_after_seconds: int = EA_STALE_AFTER_SECONDS)
         result["acknowledged"] = bool(result["ea_connected"] and int(applied) >= written)
     for key in (
         "enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent",
-        "timeframe", "strategy_mode", "max_spread_points", "catastrophic_halted", "max_position_hold_hours", "event_mode", "event_key", "event_usd_bias", "event_phase",
+        "timeframe", "strategy_mode", "max_spread_points", "catastrophic_halted", "catastrophic_override_active", "catastrophic_override_expiry_utc", "max_position_hold_hours", "event_mode", "event_key", "event_usd_bias", "event_phase",
     ):
         if key in payload:
             result[f"ea_{key}"] = payload[key]

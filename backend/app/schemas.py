@@ -40,6 +40,7 @@ class BotIn(BaseModel):
     symbols: list[str] = Field(default_factory=lambda: ["XAUUSD"])
     timeframe: str = "M15"
     strategy_mode: str = "adaptive"
+    holding_horizon: str | None = None
     ai_enabled: bool = True
     max_risk_percent: float = 0.5
     max_daily_loss_percent: float = 2.0
@@ -60,6 +61,7 @@ class BotPatch(BaseModel):
     symbols: list[str] | None = None
     timeframe: str | None = None
     strategy_mode: str | None = None
+    holding_horizon: str | None = None
     status: str | None = None
     ai_enabled: bool | None = None
     max_risk_percent: float | None = None

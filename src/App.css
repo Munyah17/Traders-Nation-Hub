@@ -1485,3 +1485,13 @@ summary:hover {
   max-height: 420px;
   overflow-y: auto;
 }
+
+.profit-positive {
+  color: #76ddba;
+  font-variant-numeric: tabular-nums;
+}
+
+.profit-negative {
+  color: #eda0a0;
+  font-variant-numeric: tabular-nums;
+}

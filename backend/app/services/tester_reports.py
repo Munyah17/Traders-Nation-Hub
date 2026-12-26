@@ -175,6 +175,20 @@ def resolve_report_path(rel_path: str) -> Path | None:
     return candidate
 
 
+_parse_cache: dict[str, tuple[float, dict]] = {}
+
+
+def parse_report_cached(htm: Path) -> dict:
+    key = str(htm)
+    mtime = htm.stat().st_mtime
+    cached = _parse_cache.get(key)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    parsed = parse_report(htm)
+    _parse_cache[key] = (mtime, parsed)
+    return parsed
+
+
 def scan_reports() -> list[dict]:
     root = reports_root()
     if not root.is_dir():
@@ -184,7 +198,7 @@ def scan_reports() -> list[dict]:
         rel_dir = htm.parent.relative_to(root).as_posix()
         report_id = rel_dir if rel_dir != "." else htm.stem
         try:
-            parsed = parse_report(htm)
+            parsed = parse_report_cached(htm)
         except (OSError, ValueError):
             continue
         reports.append({
@@ -217,7 +231,7 @@ def report_detail(report_id: str) -> dict | None:
     if not reports:
         return None
     htm = reports[0]
-    parsed = parse_report(htm)
+    parsed = parse_report_cached(htm)
     images = sorted(image.name for image in directory.glob("*.png"))
     logs = sorted(log.name for log in directory.glob("*_ealog.txt"))
     return {

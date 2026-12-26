@@ -10,6 +10,82 @@ router = APIRouter(prefix="/api/bots", tags=["bots"])
 
 VALID_MT5_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "W1", "MN1"}
 VALID_STRATEGY_MODES = {"adaptive", "scalp", "swing"}
+HOLDING_HORIZON_PRESETS = [
+    {
+        "id": "scalp-session",
+        "label": "Scalp / same session",
+        "timeframe": "M15",
+        "strategy_mode": "scalp",
+        "max_position_hold_hours": 8,
+        "note": "Uses M15 execution and flattens before the daily session close; the eight-hour cap is a backstop.",
+    },
+    {
+        "id": "1d",
+        "label": "1 day",
+        "timeframe": "H1",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 24,
+        "note": "Uses H1 execution with a one-day maximum holding horizon.",
+    },
+    {
+        "id": "3d",
+        "label": "3 days",
+        "timeframe": "H1",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 72,
+        "note": "MT5 has no native 3-day chart period; H1 execution supplies enough bars while the horizon cap is three days.",
+    },
+    {
+        "id": "7d",
+        "label": "7 days",
+        "timeframe": "H2",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 168,
+        "note": "MT5 has no native 7-day chart period; H2 execution supplies enough bars while the horizon cap is seven days.",
+    },
+    {
+        "id": "14d",
+        "label": "14 days",
+        "timeframe": "H6",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 336,
+        "note": "MT5 has no native 14-day chart period; H6 execution supplies enough bars while the horizon cap is fourteen days.",
+    },
+    {
+        "id": "30d",
+        "label": "30 days",
+        "timeframe": "H12",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 720,
+        "note": "MT5 has no native 30-day chart period; H12 execution supplies enough bars while the horizon cap is thirty days.",
+    },
+    {
+        "id": "3m",
+        "label": "3 months",
+        "timeframe": "D1",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 2160,
+        "note": "Uses D1 execution with an approximate 90-day maximum holding horizon.",
+    },
+    {
+        "id": "6m",
+        "label": "6 months maximum",
+        "timeframe": "D1",
+        "strategy_mode": "swing",
+        "max_position_hold_hours": 4320,
+        "note": "Uses D1 execution with the hard approximate 180-day maximum holding horizon; one-year trades are not allowed.",
+    },
+]
+HOLDING_HORIZONS = {item["id"]: item for item in HOLDING_HORIZON_PRESETS}
+
+
+def apply_holding_horizon(timeframe: str, strategy_mode: str, max_position_hold_hours: int, holding_horizon: str | None) -> tuple[str, str, int]:
+    if not holding_horizon:
+        return timeframe, strategy_mode, max_position_hold_hours
+    preset = HOLDING_HORIZONS.get(holding_horizon.lower())
+    if not preset:
+        raise HTTPException(status_code=400, detail="holding_horizon must be scalp-session, 1d, 3d, 7d, 14d, 30d, 3m, or 6m")
+    return preset["timeframe"], preset["strategy_mode"], int(preset["max_position_hold_hours"])
 
 
 def validate_timeframe_and_mode(timeframe: str | None = None, strategy_mode: str | None = None) -> None:
@@ -39,6 +115,14 @@ def get_bot_or_404(bot_id: int) -> dict:
     return bot
 
 
+@router.get("/horizons")
+def list_holding_horizons() -> dict:
+    return {
+        "presets": HOLDING_HORIZON_PRESETS,
+        "execution_note": "MT5 executes native chart periods only. Multi-day and multi-month labels are implemented as a suitable native execution timeframe plus a hard maximum holding period.",
+    }
+
+
 @router.get("")
 def list_bots() -> list[dict]:
     return [public_bot(item, with_runtime=True) for item in rows("SELECT * FROM bots ORDER BY id")]
@@ -46,8 +130,11 @@ def list_bots() -> list[dict]:
 
 @router.post("", status_code=201)
 def create_bot(payload: BotIn) -> dict:
-    validate_timeframe_and_mode(payload.timeframe, payload.strategy_mode)
-    if payload.max_position_hold_hours < 1 or payload.max_position_hold_hours > 4320:
+    timeframe, strategy_mode, max_position_hold_hours = apply_holding_horizon(
+        payload.timeframe, payload.strategy_mode, payload.max_position_hold_hours, payload.holding_horizon,
+    )
+    validate_timeframe_and_mode(timeframe, strategy_mode)
+    if max_position_hold_hours < 1 or max_position_hold_hours > 4320:
         raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 1 and 4320 (6 months)")
     if payload.account_id and not row("SELECT id FROM accounts WHERE id=?", (payload.account_id,)):
         raise HTTPException(status_code=400, detail="account does not exist")
@@ -59,10 +146,10 @@ def create_bot(payload: BotIn) -> dict:
         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
-            payload.account_id, payload.name, json.dumps(payload.symbols), payload.timeframe.upper(),
-            payload.strategy_mode.lower(), int(payload.ai_enabled), payload.max_risk_percent,
+            payload.account_id, payload.name, json.dumps(payload.symbols), timeframe.upper(),
+            strategy_mode.lower(), int(payload.ai_enabled), payload.max_risk_percent,
             payload.max_daily_loss_percent, payload.max_drawdown_percent, payload.max_positions,
-            payload.max_spread_points, payload.max_position_hold_hours, int(payload.volatile_events_enabled), payload.volatile_event_risk_percent,
+            payload.max_spread_points, max_position_hold_hours, int(payload.volatile_events_enabled), payload.volatile_event_risk_percent,
             payload.volatile_event_max_spread_points, payload.volatile_event_max_positions,
         ),
     )
@@ -78,6 +165,18 @@ def get_bot(bot_id: int) -> dict:
 def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     get_bot_or_404(bot_id)
     changes = payload.model_dump(exclude_unset=True)
+    holding_horizon = changes.pop("holding_horizon", None)
+    if holding_horizon:
+        existing = get_bot_or_404(bot_id)
+        timeframe, strategy_mode, max_hours = apply_holding_horizon(
+            changes.get("timeframe") or existing.get("timeframe") or "M15",
+            changes.get("strategy_mode") or existing.get("strategy_mode") or "adaptive",
+            int(changes.get("max_position_hold_hours") or existing.get("max_position_hold_hours") or 4320),
+            holding_horizon,
+        )
+        changes["timeframe"] = timeframe
+        changes["strategy_mode"] = strategy_mode
+        changes["max_position_hold_hours"] = max_hours
     validate_timeframe_and_mode(changes.get("timeframe"), changes.get("strategy_mode"))
     if "timeframe" in changes:
         changes["timeframe"] = changes["timeframe"].upper()
@@ -109,7 +208,7 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
         assignments.append("updated_at=CURRENT_TIMESTAMP")
         execute(f"UPDATE bots SET {', '.join(assignments)} WHERE id=?", (*values, bot_id))
     control_fields = {
-        "symbols", "timeframe", "max_risk_percent", "max_positions", "max_spread_points",
+        "symbols", "timeframe", "strategy_mode", "max_risk_percent", "max_positions", "max_spread_points",
         "max_position_hold_hours", "volatile_events_enabled", "volatile_event_risk_percent",
         "volatile_event_max_spread_points", "volatile_event_max_positions",
     }

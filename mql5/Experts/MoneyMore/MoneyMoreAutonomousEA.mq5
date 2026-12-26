@@ -84,6 +84,9 @@ input string            InpStatusFile          = "MoneyMore_status.json";  // St
 input bool              InpWriteStatusFile     = true;           // Write dashboard status file
 input int               InpTimerSeconds        = 5;              // Control/evaluation timer seconds
 input int               InpStatusSeconds       = 15;             // Minimum seconds between status writes
+input string            InpTradesFile          = "MoneyMore_trades.json";  // Trades report file in MQL5\Files
+input int               InpTradesHistoryDays   = 90;             // Days of deal history to report
+input int               InpMaxDealsReported    = 300;            // Maximum deals in trades report
 
 enum ENUM_MM_ENTRY_MODE
   {
@@ -124,6 +127,8 @@ struct MMControl
    double   risk_percent;
    int      max_spread_points;
    int      max_position_hold_hours;
+   bool     catastrophic_override;
+   long     catastrophic_override_expiry_utc;
    long     control_version;
    string   event_mode;
    string   event_key;
@@ -194,6 +199,7 @@ datetime      g_last_status_write = 0;
 MMControl     g_control;
 double        g_start_balance = 0.0;
 bool          g_catastrophic_halted = false;
+bool          g_catastrophic_override_logged = false;
 
 //+------------------------------------------------------------------+
 void ResetControl(MMControl &control)
@@ -211,6 +217,8 @@ void ResetControl(MMControl &control)
    control.risk_percent    = -1.0;
    control.max_spread_points = -1;
    control.max_position_hold_hours = -1;
+   control.catastrophic_override = false;
+   control.catastrophic_override_expiry_utc = 0;
    control.control_version = 0;
    control.event_mode = "off";
    control.event_key = "";
@@ -466,6 +474,10 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.max_spread_points = (int)MathMax(0, StringToInteger(value));
    else if(key == "max_position_hold_hours")
       control.max_position_hold_hours = (int)MathMax(1, MathMin(4320, StringToInteger(value)));
+   else if(key == "catastrophic_override")
+      control.catastrophic_override = (value == "1" || value == "true");
+   else if(key == "catastrophic_override_expiry_utc")
+      control.catastrophic_override_expiry_utc = StringToInteger(value);
    else if(key == "control_version")
       control.control_version = StringToInteger(value);
    else if(key == "event_mode")
@@ -1078,6 +1090,12 @@ void ManageTrailing(const int index, const MMSnapshot &snapshot)
   }
 
 //+------------------------------------------------------------------+
+bool CatastrophicOverrideActive(const MMControl &control)
+  {
+   return control.catastrophic_override && control.catastrophic_override_expiry_utc > (long)g_clock.UtcNow();
+  }
+
+//+------------------------------------------------------------------+
 bool EnforceGuards(const MMControl &control)
   {
    g_guard.Update();
@@ -1085,12 +1103,25 @@ bool EnforceGuards(const MMControl &control)
      {
       double floor_equity = g_start_balance * InpCatastrophicEquityFloorPercent / 100.0;
       double equity = AccountInfoDouble(ACCOUNT_EQUITY);
-      if(g_start_balance > 0.0 && equity <= floor_equity)
+      bool floor_hit = g_start_balance > 0.0 && equity <= floor_equity;
+      if(floor_hit && CatastrophicOverrideActive(control))
+        {
+         if(!g_catastrophic_override_logged)
+           {
+            g_catastrophic_override_logged = true;
+            PrintFormat("[RISK] catastrophic equity floor overridden manually until %s: equity %.2f <= %.2f",
+                        TimeToString((datetime)control.catastrophic_override_expiry_utc, TIME_DATE | TIME_SECONDS),
+                        equity, floor_equity);
+           }
+        }
+      else if(floor_hit)
         {
          g_catastrophic_halted = true;
          PrintFormat("[RISK] catastrophic equity floor hit: equity %.2f <= %.2f (%.1f%% of start balance)",
                      equity, floor_equity, InpCatastrophicEquityFloorPercent);
         }
+      else
+         g_catastrophic_override_logged = false;
      }
    if(g_catastrophic_halted)
      {
@@ -1106,11 +1137,12 @@ bool EnforceGuards(const MMControl &control)
             g_traders[i].CloseAll(control.kill_switch ? "dashboard kill switch" : "AI news block");
       return false;
      }
-   if(g_guard.ShieldHit())
+   bool drawdown_override = CatastrophicOverrideActive(control);
+   if(!drawdown_override && g_guard.ShieldHit())
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
             g_traders[i].CloseAll("floating-loss shield");
-   if(g_guard.Halted())
+   if(!drawdown_override && g_guard.Halted())
      {
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
@@ -1145,6 +1177,134 @@ void EvaluateAll(const MMControl &control)
   }
 
 //+------------------------------------------------------------------+
+string JsonEscape(const string value)
+  {
+   string result = value;
+   StringReplace(result, "\\", "\\\\");
+   StringReplace(result, "\"", "\\\"");
+   return result;
+  }
+
+//+------------------------------------------------------------------+
+string DealTypeName(const long type)
+  {
+   if(type == DEAL_TYPE_BUY) return "buy";
+   if(type == DEAL_TYPE_SELL) return "sell";
+   if(type == DEAL_TYPE_BALANCE) return "balance";
+   if(type == DEAL_TYPE_CREDIT) return "credit";
+   if(type == DEAL_TYPE_CHARGE) return "charge";
+   if(type == DEAL_TYPE_CORRECTION) return "correction";
+   if(type == DEAL_TYPE_BONUS) return "bonus";
+   if(type == DEAL_TYPE_COMMISSION) return "commission";
+   if(type == DEAL_TYPE_COMMISSION_DAILY) return "commission-daily";
+   if(type == DEAL_TYPE_COMMISSION_MONTHLY) return "commission-monthly";
+   if(type == DEAL_TYPE_INTEREST) return "interest";
+   if(type == DEAL_TYPE_BUY_CANCELED) return "buy-canceled";
+   if(type == DEAL_TYPE_SELL_CANCELED) return "sell-canceled";
+   return "other";
+  }
+
+//+------------------------------------------------------------------+
+string DealEntryName(const long entry)
+  {
+   switch((int)entry)
+     {
+      case DEAL_ENTRY_IN: return "in";
+      case DEAL_ENTRY_OUT: return "out";
+      case DEAL_ENTRY_INOUT: return "inout";
+      case DEAL_ENTRY_OUT_BY: return "outby";
+      default: return "";
+     }
+  }
+
+//+------------------------------------------------------------------+
+void WriteTrades()
+  {
+   if((bool)MQLInfoInteger(MQL_TESTER))
+      return;
+   int handle = FileOpen(InpTradesFile, FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+   if(handle == INVALID_HANDLE)
+      return;
+
+   string json = "{\"timestamp\":\"" + TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS) + "\"";
+   json += ",\"account\":" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
+   json += ",\"server\":\"" + JsonEscape(AccountInfoString(ACCOUNT_SERVER)) + "\"";
+   json += ",\"currency\":\"" + JsonEscape(AccountInfoString(ACCOUNT_CURRENCY)) + "\"";
+   json += StringFormat(",\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"margin\":%.2f,\"free_margin\":%.2f,\"margin_level\":%.2f",
+                        AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
+                        AccountInfoDouble(ACCOUNT_PROFIT), AccountInfoDouble(ACCOUNT_MARGIN),
+                        AccountInfoDouble(ACCOUNT_MARGIN_FREE), AccountInfoDouble(ACCOUNT_MARGIN_LEVEL));
+
+   json += ",\"positions\":[";
+   int position_total = PositionsTotal();
+   int positions_written = 0;
+   for(int i = 0; i < position_total; i++)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      string symbol = PositionGetString(POSITION_SYMBOL);
+      int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+      if(positions_written > 0)
+         json += ",";
+      json += "{\"ticket\":" + IntegerToString((long)ticket);
+      json += ",\"symbol\":\"" + JsonEscape(symbol) + "\"";
+      json += ",\"type\":\"" + ((ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY ? "buy" : "sell") + "\"";
+      json += StringFormat(",\"volume\":%.2f", PositionGetDouble(POSITION_VOLUME));
+      json += ",\"open_time\":\"" + TimeToString((datetime)PositionGetInteger(POSITION_TIME), TIME_DATE | TIME_SECONDS) + "\"";
+      json += ",\"open_price\":" + DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), digits);
+      json += ",\"current_price\":" + DoubleToString(PositionGetDouble(POSITION_PRICE_CURRENT), digits);
+      json += ",\"sl\":" + DoubleToString(PositionGetDouble(POSITION_SL), digits);
+      json += ",\"tp\":" + DoubleToString(PositionGetDouble(POSITION_TP), digits);
+      json += StringFormat(",\"profit\":%.2f,\"swap\":%.2f", PositionGetDouble(POSITION_PROFIT), PositionGetDouble(POSITION_SWAP));
+      json += ",\"magic\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC));
+      json += ",\"comment\":\"" + JsonEscape(PositionGetString(POSITION_COMMENT)) + "\"";
+      json += "}";
+      positions_written++;
+     }
+   json += "]";
+
+   json += ",\"deals\":[";
+   datetime from = TimeCurrent() - (datetime)MathMax(1, InpTradesHistoryDays) * 86400;
+   int written = 0;
+   if(HistorySelect(from, TimeCurrent()))
+     {
+      int total = HistoryDealsTotal();
+      int first = MathMax(0, total - MathMax(1, InpMaxDealsReported));
+      for(int i = first; i < total; i++)
+        {
+         ulong ticket = HistoryDealGetTicket(i);
+         if(ticket == 0)
+            continue;
+         string symbol = HistoryDealGetString(ticket, DEAL_SYMBOL);
+         int digits = symbol != "" ? (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS) : 2;
+         if(written > 0)
+            json += ",";
+         json += "{\"ticket\":" + IntegerToString((long)ticket);
+         json += ",\"order\":" + IntegerToString(HistoryDealGetInteger(ticket, DEAL_ORDER));
+         json += ",\"position_id\":" + IntegerToString(HistoryDealGetInteger(ticket, DEAL_POSITION_ID));
+         json += ",\"time\":\"" + TimeToString((datetime)HistoryDealGetInteger(ticket, DEAL_TIME), TIME_DATE | TIME_SECONDS) + "\"";
+         json += ",\"symbol\":\"" + JsonEscape(symbol) + "\"";
+         json += ",\"type\":\"" + DealTypeName(HistoryDealGetInteger(ticket, DEAL_TYPE)) + "\"";
+         json += ",\"entry\":\"" + DealEntryName(HistoryDealGetInteger(ticket, DEAL_ENTRY)) + "\"";
+         json += StringFormat(",\"volume\":%.2f", HistoryDealGetDouble(ticket, DEAL_VOLUME));
+         json += ",\"price\":" + DoubleToString(HistoryDealGetDouble(ticket, DEAL_PRICE), digits);
+         json += StringFormat(",\"commission\":%.2f,\"swap\":%.2f,\"profit\":%.2f",
+                              HistoryDealGetDouble(ticket, DEAL_COMMISSION),
+                              HistoryDealGetDouble(ticket, DEAL_SWAP),
+                              HistoryDealGetDouble(ticket, DEAL_PROFIT));
+         json += ",\"magic\":" + IntegerToString(HistoryDealGetInteger(ticket, DEAL_MAGIC));
+         json += ",\"comment\":\"" + JsonEscape(HistoryDealGetString(ticket, DEAL_COMMENT)) + "\"";
+         json += "}";
+         written++;
+        }
+     }
+   json += "]}";
+   FileWriteString(handle, json);
+   FileClose(handle);
+  }
+
+//+------------------------------------------------------------------+
 void WriteStatus(const MMControl &control)
   {
    if(!InpWriteStatusFile)
@@ -1157,7 +1317,7 @@ void WriteStatus(const MMControl &control)
       return;
    g_last_status_write = now;
    string json = StringFormat(
-      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"timeframe\":\"%s\",\"strategy_mode\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"catastrophic_halted\":%s,\"max_position_hold_hours\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"timeframe\":\"%s\",\"strategy_mode\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"catastrophic_halted\":%s,\"catastrophic_override_active\":%s,\"catastrophic_override_expiry_utc\":%I64d,\"max_position_hold_hours\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
       TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
       AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
       control.enabled ? "true" : "false",
@@ -1168,11 +1328,12 @@ void WriteStatus(const MMControl &control)
       TotalFloatingProfit(), TotalPositions(), g_symbols_key, EnumToString(g_active_timeframe), EffectiveStrategyMode(control),
       control.risk_multiplier, control.ai_bias, control.control_version,
       EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control),
-      g_catastrophic_halted ? "true" : "false", EffectiveMaxPositionHoldHours(control),
+      g_catastrophic_halted ? "true" : "false", CatastrophicOverrideActive(control) ? "true" : "false", control.catastrophic_override_expiry_utc, EffectiveMaxPositionHoldHours(control),
       control.event_mode, control.event_key, EventPhaseName(control), control.event_usd_bias,
       control.event_type, control.event_symbols, control.event_source);
    FileWriteString(handle, json);
    FileClose(handle);
+   WriteTrades();
   }
 
 //+------------------------------------------------------------------+
@@ -1233,6 +1394,7 @@ int OnInit()
    double balance = AccountInfoDouble(ACCOUNT_BALANCE);
    g_start_balance = balance;
    g_catastrophic_halted = false;
+   g_catastrophic_override_logged = false;
    double dailyLimit = balance * InpMaxDailyLossPercent / 100.0;
    double maxLoss = balance * InpMaxDrawdownPercent / 100.0;
    float floatShield = (float)(balance * InpFloatShieldPercent / 100.0);

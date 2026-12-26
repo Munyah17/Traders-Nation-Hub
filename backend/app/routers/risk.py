@@ -1,10 +1,12 @@
 import json
+import time
+from datetime import datetime, timezone
 
-from fastapi import APIRouter
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from ..db import execute, get_setting, rows, set_setting
-from ..services.control_plane import write_bot_control
+from ..services.control_plane import catastrophic_override_state, write_bot_control, write_bot_control_preserving
 
 router = APIRouter(prefix="/api/risk", tags=["risk"])
 
@@ -14,16 +16,33 @@ class KillSwitchIn(BaseModel):
     reason: str = "manual dashboard action"
 
 
+class CatastrophicOverrideIn(BaseModel):
+    enabled: bool
+    reason: str = ""
+    hours: float = Field(default=4.0, gt=0, le=24)
+
+
+def public_catastrophic_override() -> dict:
+    state = catastrophic_override_state()
+    expiry = state["expiry"]
+    return {
+        **state,
+        "expires_at": datetime.fromtimestamp(expiry, tz=timezone.utc).isoformat() if expiry else None,
+        "seconds_remaining": max(0, expiry - int(time.time())) if expiry else 0,
+    }
+
+
 @router.get("")
 def risk_state() -> dict:
     return {
         "global_kill_switch": get_setting("global_kill_switch", "0") == "1",
+        "catastrophic_override": public_catastrophic_override(),
         "hard_rules": [
             "AI cannot bypass maximum risk per trade",
             "volume rounds down and trades below minimum risk budget are skipped",
             "spread, daily-loss, drawdown, position-count, and kill-switch checks are deterministic",
             "winning positions lock break-even plus a cost buffer after a configurable favorable move (1.2 ATR by default)",
-            "a final catastrophic guard halts the EA if equity falls to 50% of starting balance",
+            "a final catastrophic guard halts the EA if equity falls to 50% of starting balance; a liquidity-sweep exception is manual, reasoned, time-boxed, and only then suspends the normal drawdown/floating-loss exits",
             "positions have a hard maximum age of 4320 hours (about six months); one-year trades are not allowed",
             "scalp mode flattens before the daily session close to reduce overnight gap risk; adaptive mode does this on M30 and lower",
             "volatile-event trading is manual-only and requires configuration opt-in or explicit event approval",
@@ -45,6 +64,31 @@ def apply_global_kill_to_bots(enabled: bool) -> int:
         execute("UPDATE bots SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, bot["id"]))
         affected += 1
     return affected
+
+
+@router.post("/catastrophic-override")
+def set_catastrophic_override(payload: CatastrophicOverrideIn) -> dict:
+    reason = payload.reason.strip()
+    if payload.enabled and len(reason) < 12:
+        raise HTTPException(status_code=400, detail="a specific manual reason of at least 12 characters is required")
+    expiry = int(time.time() + payload.hours * 3600) if payload.enabled else 0
+    set_setting("catastrophic_override_enabled", "1" if payload.enabled else "0")
+    set_setting("catastrophic_override_expiry", str(expiry))
+    set_setting("catastrophic_override_reason", reason if payload.enabled else "")
+    affected = 0
+    for bot in rows("SELECT * FROM bots"):
+        write_bot_control_preserving(bot)
+        affected += 1
+    execute(
+        "INSERT INTO risk_events(event_type,severity,message,payload) VALUES(?,?,?,?)",
+        (
+            "catastrophic-override",
+            "critical" if payload.enabled else "warning",
+            "Manual catastrophic-floor exception enabled" if payload.enabled else "Manual catastrophic-floor exception cleared",
+            json.dumps({"reason": reason, "hours": payload.hours, "bots_affected": affected, "expires_at": expiry}),
+        ),
+    )
+    return {"catastrophic_override": public_catastrophic_override(), "bots_affected": affected}
 
 
 @router.post("/kill-switch")

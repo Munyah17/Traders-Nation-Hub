@@ -58,6 +58,12 @@ input int               InpStopBufferPoints    = 80;             // Structure st
 input double            InpBreakoutRewardRisk  = 1.80;           // Structure breakout target in risk multiples
 input double            InpMaxStructureStopAtr = 4.00;           // Skip breakout if stop exceeds ATR multiple (0=off)
 
+input group ".......... Candlestick confirmation"
+input bool              InpUseCandlestickFilter = false;         // Require closed-bar candlestick confirmation
+input bool              InpBlockIndecisionCandles = true;        // Skip entries after high-range doji/indecision candles
+input double            InpRejectionWickFraction  = 0.42;        // Rejection wick fraction of candle range
+input double            InpMinBodyAtrFraction     = 0.10;        // Directional body size as ATR fraction
+
 input group ".......... Adaptive volatility"
 input int               InpAtrLookback         = 20;             // ATR baseline lookback
 input double            InpReduceAtAtrRatio    = 1.35;           // Reduce risk above this ATR ratio
@@ -111,7 +117,13 @@ struct MMControl
 struct MMSnapshot
   {
    bool     valid;
+   double   open1;
+   double   high1;
+   double   low1;
    double   close1;
+   double   open2;
+   double   high2;
+   double   low2;
    double   close2;
    double   ema_fast1;
    double   ema_fast2;
@@ -249,9 +261,15 @@ bool ReadSnapshot(const int index, MMSnapshot &snapshot)
    string symbol = g_symbols[index];
    if(symbol == "")
       return false;
+   snapshot.open1  = iOpen(symbol, InpTimeframe, 1);
+   snapshot.high1  = iHigh(symbol, InpTimeframe, 1);
+   snapshot.low1   = iLow(symbol, InpTimeframe, 1);
    snapshot.close1 = iClose(symbol, InpTimeframe, 1);
+   snapshot.open2  = iOpen(symbol, InpTimeframe, 2);
+   snapshot.high2  = iHigh(symbol, InpTimeframe, 2);
+   snapshot.low2   = iLow(symbol, InpTimeframe, 2);
    snapshot.close2 = iClose(symbol, InpTimeframe, 2);
-   if(snapshot.close1 <= 0.0 || snapshot.close2 <= 0.0)
+   if(snapshot.close1 <= 0.0 || snapshot.close2 <= 0.0 || snapshot.high1 <= snapshot.low1 || snapshot.high2 <= snapshot.low2)
       return false;
    if(!CopyValue(g_ema_fast[index], 0, 1, snapshot.ema_fast1)) return false;
    if(!CopyValue(g_ema_fast[index], 0, 2, snapshot.ema_fast2)) return false;
@@ -536,6 +554,49 @@ MMSignal EvaluateSignal(const int index, const MMSnapshot &snapshot)
   }
 
 //+------------------------------------------------------------------+
+bool CandlestickConfirms(const MMSnapshot &snapshot, const MMSignal &signal)
+  {
+   if(!InpUseCandlestickFilter)
+      return true;
+   double range1 = snapshot.high1 - snapshot.low1;
+   if(range1 <= 0.0 || snapshot.atr <= 0.0)
+      return false;
+   double body1 = MathAbs(snapshot.close1 - snapshot.open1);
+   double body2 = MathAbs(snapshot.close2 - snapshot.open2);
+   double upper_wick1 = snapshot.high1 - MathMax(snapshot.open1, snapshot.close1);
+   double lower_wick1 = MathMin(snapshot.open1, snapshot.close1) - snapshot.low1;
+   double close_location = (snapshot.close1 - snapshot.low1) / range1;
+
+   bool indecision = range1 >= snapshot.atr * 0.25 && body1 / range1 <= 0.12 &&
+                     upper_wick1 / range1 >= 0.25 && lower_wick1 / range1 >= 0.25;
+   if(InpBlockIndecisionCandles && indecision)
+      return false;
+
+   bool bullish_body = snapshot.close1 > snapshot.open1 && body1 >= snapshot.atr * InpMinBodyAtrFraction && close_location >= 0.55;
+   bool bearish_body = snapshot.close1 < snapshot.open1 && body1 >= snapshot.atr * InpMinBodyAtrFraction && close_location <= 0.45;
+   bool bullish_rejection = lower_wick1 / range1 >= InpRejectionWickFraction && close_location >= 0.55;
+   bool bearish_rejection = upper_wick1 / range1 >= InpRejectionWickFraction && close_location <= 0.45;
+   bool bullish_engulfing = snapshot.close1 > snapshot.open1 && snapshot.close2 < snapshot.open2 &&
+                            snapshot.close1 >= snapshot.open2 && snapshot.open1 <= snapshot.close2 && body1 >= body2 * 0.80;
+   bool bearish_engulfing = snapshot.close1 < snapshot.open1 && snapshot.close2 > snapshot.open2 &&
+                            snapshot.close1 <= snapshot.open2 && snapshot.open1 >= snapshot.close2 && body1 >= body2 * 0.80;
+
+   if(signal.direction == MM_SIGNAL_BUY)
+     {
+      if(signal.mean_reversion)
+         return bullish_rejection || bullish_engulfing;
+      return bullish_body || bullish_rejection || bullish_engulfing;
+     }
+   if(signal.direction == MM_SIGNAL_SELL)
+     {
+      if(signal.mean_reversion)
+         return bearish_rejection || bearish_engulfing;
+      return bearish_body || bearish_rejection || bearish_engulfing;
+     }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
 bool BiasAllows(const MMControl &control, const int direction)
   {
    if(control.ai_bias == "blocked")
@@ -564,6 +625,11 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       return false;
    if(!SpreadAcceptable(g_symbols[index], snapshot.atr))
       return false;
+   if(!CandlestickConfirms(snapshot, signal))
+     {
+      PrintFormat("[SKIP] %s candlestick confirmation rejected %s", g_symbols[index], signal.reason);
+      return false;
+     }
    if(InpUseSessionFilter && !SkInWindow(SkMinuteOfDay(g_clock.UtcNow()), InpSessionStartUtc * 60, InpSessionEndUtc * 60))
       return false;
 
@@ -765,6 +831,12 @@ int OnInit()
    if(InpSwingK < 1 || InpSwingLookback < 2 * InpSwingK + 2 || InpBreakoutRewardRisk <= 0.0)
      {
       Print("[INIT] Invalid structure breakout inputs");
+      return INIT_PARAMETERS_INCORRECT;
+     }
+   if(InpRejectionWickFraction < 0.10 || InpRejectionWickFraction > 0.90 ||
+      InpMinBodyAtrFraction < 0.0 || InpMinBodyAtrFraction > 1.0)
+     {
+      Print("[INIT] Invalid candlestick confirmation inputs");
       return INIT_PARAMETERS_INCORRECT;
      }
 

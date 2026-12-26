@@ -36,6 +36,7 @@ const navigation = [
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
+  { id: 'training', label: 'ML Training', hint: 'Data & validation' },
   { id: 'risk', label: 'Risk', hint: 'Limits & kill switch' },
   { id: 'backtests', label: 'Backtests', hint: 'Compile & validate' },
   { id: 'logs', label: 'Logs', hint: 'Control events' },
@@ -66,6 +67,11 @@ const pageCopy = {
     eyebrow: 'Decision Support',
     title: 'AI Governor',
     description: 'Evaluate market context and apply bounded bias or risk adjustments to running bots.',
+  },
+  training: {
+    eyebrow: 'Research',
+    title: 'ML Training',
+    description: 'Ingest free public market, macro, positioning, and calendar data; train leakage-aware research models; inspect validation evidence.',
   },
   risk: {
     eyebrow: 'Controls',
@@ -299,6 +305,14 @@ function NavIcon({ id }) {
         <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
       </>
     ),
+    training: (
+      <>
+        <path d="M4 18V6" />
+        <path d="M4 18h16" />
+        <path d="M7 14l3-3 3 2 5-6" />
+        <path d="M15 7h3v3" />
+      </>
+    ),
     risk: (
       <>
         <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
@@ -374,6 +388,20 @@ function App() {
   const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false })
   const [compileResult, setCompileResult] = useState(null)
   const [backtestJobs, setBacktestJobs] = useState([])
+  const [trainingStatus, setTrainingStatus] = useState(null)
+  const [trainingJobs, setTrainingJobs] = useState([])
+  const [trainingRuns, setTrainingRuns] = useState([])
+  const [trainingPrediction, setTrainingPrediction] = useState(null)
+  const [trainingForm, setTrainingForm] = useState({
+    symbol: 'XAUUSD',
+    timeframe: 'M15',
+    source: 'yahoo',
+    horizon_bars: 16,
+    min_rows: 500,
+    market_sources: 'yahoo,biquote',
+    include_macro: true,
+    include_calendar: true,
+  })
   const [backtestForm, setBacktestForm] = useState({
     symbol: 'XAUUSD',
     period: 'M15',
@@ -401,7 +429,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs] = await Promise.all([
+    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/ai/decisions'), []),
@@ -411,6 +439,9 @@ function App() {
       safe(api.get('/api/mt5/ea-status'), null),
       safe(api.get('/api/analytics/revenue'), null),
       safe(api.get('/api/backtests/jobs'), []),
+      safe(api.get('/api/training/status'), null),
+      safe(api.get('/api/training/jobs'), []),
+      safe(api.get('/api/training/runs'), []),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -421,6 +452,9 @@ function App() {
     setEaStatus(nextEa)
     setRevenueAnalytics(nextRevenue)
     setBacktestJobs(nextBacktestJobs || [])
+    setTrainingStatus(nextTrainingStatus)
+    setTrainingJobs(nextTrainingJobs || [])
+    setTrainingRuns(nextTrainingRuns || [])
   }, [safe])
 
   useEffect(() => {
@@ -597,6 +631,43 @@ function App() {
     }, 'Market analysis completed.')
   }
 
+  async function ingestTrainingData(event) {
+    event.preventDefault()
+    await runAction('ingest-training', async () => {
+      await api.post('/api/training/ingest', {
+        symbol: trainingForm.symbol,
+        timeframe: trainingForm.timeframe,
+        market_sources: trainingForm.market_sources.split(',').map((item) => item.trim()).filter(Boolean),
+        include_macro: trainingForm.include_macro,
+        include_calendar: trainingForm.include_calendar,
+      })
+    }, 'Training data ingestion started.')
+  }
+
+  async function startTrainingRun(event) {
+    event.preventDefault()
+    await runAction('train-model', async () => {
+      await api.post('/api/training/train', {
+        symbol: trainingForm.symbol,
+        timeframe: trainingForm.timeframe,
+        source: trainingForm.source,
+        horizon_bars: Number(trainingForm.horizon_bars),
+        min_rows: Number(trainingForm.min_rows),
+        include_macro: trainingForm.include_macro,
+        include_calendar: trainingForm.include_calendar,
+      })
+    }, 'Model training job started.')
+  }
+
+  async function runTrainingPrediction() {
+    const result = await runAction('predict-model', async () => api.post('/api/training/predict', {
+      symbol: trainingForm.symbol,
+      timeframe: trainingForm.timeframe,
+      source: trainingForm.source,
+    }), 'Research inference completed.')
+    if (result) setTrainingPrediction(result)
+  }
+
   async function compileEa() {
     const result = await runAction('compile', () => api.post('/api/backtests/compile', { install: true }), 'Compilation completed.')
     if (result) setCompileResult(result)
@@ -673,6 +744,24 @@ function App() {
   const observedChange = numericValue(revenueSummary.observed_change)
   const maxDrawdown = numericValue(revenueSummary.max_drawdown)
   const revenueAvailable = Boolean(revenueAnalytics?.available)
+  const marketCoverage = trainingStatus?.coverage?.market_bars || []
+  const macroCoverage = trainingStatus?.coverage?.macro_series || []
+  const calendarCoverage = trainingStatus?.coverage?.economic_events || []
+  const latestTrainingRun = trainingRuns[0] || trainingStatus?.latest_run || null
+  const latestTrainingAggregate = latestTrainingRun?.metrics?.walk_forward?.aggregate || {}
+  const topTrainingFeatures = latestTrainingRun?.metrics?.top_permutation_features || []
+  const trainingBalancedAccuracy = numericValue(latestTrainingAggregate.balanced_accuracy_mean)
+  const trainingRocAuc = numericValue(latestTrainingAggregate.roc_auc_mean)
+  const trainingSelectiveHitRate = numericValue(latestTrainingAggregate.selective_hit_rate_mean)
+  const trainingEdgeEvidence = latestTrainingRun?.status === 'completed'
+    && trainingBalancedAccuracy !== null && trainingBalancedAccuracy >= 0.53
+    && trainingRocAuc !== null && trainingRocAuc >= 0.56
+    && trainingSelectiveHitRate !== null && trainingSelectiveHitRate >= 0.52
+  const trainingInterpretation = latestTrainingRun?.status === 'completed'
+    ? trainingEdgeEvidence
+      ? 'Weak research signal only; it still requires broker-data and demo-forward validation.'
+      : 'No reliable predictive edge demonstrated; keep this model research-only.'
+    : 'Validation has not completed yet.'
 
   return (
     <div className="shell">
@@ -994,6 +1083,164 @@ function App() {
                 {!decisions.length && <EmptyState title="No AI decisions yet">Run an analysis to create the first bounded market decision.</EmptyState>}
               </div>
             </section>
+          </section>
+        )}
+
+        {tab === 'training' && (
+          <section className="two-column" aria-label="Machine learning research and training">
+            <div className="stack">
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Data Coverage</h2>
+                    <p>Stored public market, macro, positioning, and calendar datasets.</p>
+                  </div>
+                  <Pill tone={marketCoverage.length ? 'good' : 'muted'}>{marketCoverage.length} series</Pill>
+                </div>
+                {marketCoverage.length ? (
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr><th scope="col">Source</th><th scope="col">Instrument</th><th scope="col">Bars</th><th scope="col">Window</th></tr>
+                      </thead>
+                      <tbody>
+                        {marketCoverage.slice(0, 8).map((item) => (
+                          <tr key={`${item.source}-${item.symbol}-${item.timeframe}`}>
+                            <td><strong>{item.source}</strong><small translate="no">{item.source_symbol}</small></td>
+                            <td translate="no">{item.symbol} {item.timeframe}</td>
+                            <td>{item.bars}</td>
+                            <td><small translate="no">{item.first_timestamp?.slice(0, 10)} → {item.latest_timestamp?.slice(0, 10)}</small></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <EmptyState title="No market data ingested">Run ingestion to build the first local research dataset.</EmptyState>}
+                <div className="metric-strip" role="group" aria-label="Fundamental dataset coverage">
+                  <span>Macro series <strong>{macroCoverage.length}</strong></span>
+                  <span>Calendar feeds <strong>{calendarCoverage.length}</strong></span>
+                  <span>TA-Lib <strong>{trainingStatus?.packages?.['TA-Lib'] || 'missing'}</strong></span>
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Latest Validation Evidence</h2>
+                    <p>Walk-forward research metrics before costs or execution constraints.</p>
+                  </div>
+                  <Pill tone={latestTrainingRun?.status === 'completed' ? 'good' : latestTrainingRun?.status === 'failed' ? 'bad' : 'muted'}>{latestTrainingRun?.status || 'none'}</Pill>
+                </div>
+                {latestTrainingRun ? (
+                  <>
+                    <dl className="kv">
+                      <div><dt>Dataset</dt><dd translate="no">{latestTrainingRun.symbol} {latestTrainingRun.timeframe} · {latestTrainingRun.source}</dd></div>
+                      <div><dt>Rows</dt><dd>{latestTrainingRun.rows_total}</dd></div>
+                      <div><dt>Window</dt><dd translate="no">{latestTrainingRun.data_start?.slice(0, 10)} → {latestTrainingRun.data_end?.slice(0, 10)}</dd></div>
+                      <div><dt>Balanced accuracy</dt><dd>{formatPercent((latestTrainingAggregate.balanced_accuracy_mean ?? 0) * 100)}</dd></div>
+                      <div><dt>ROC AUC</dt><dd>{latestTrainingAggregate.roc_auc_mean?.toFixed?.(3) ?? '—'}</dd></div>
+                      <div><dt>Selective coverage</dt><dd>{formatPercent((latestTrainingAggregate.selective_coverage_mean ?? 0) * 100)}</dd></div>
+                    </dl>
+                    <div className="record-heading"><strong>Validation interpretation</strong><Pill tone={latestTrainingRun?.status === 'completed' ? (trainingEdgeEvidence ? 'warn' : 'bad') : 'muted'}>{latestTrainingRun?.status === 'completed' ? (trainingEdgeEvidence ? 'weak signal' : 'no edge') : 'pending'}</Pill></div>
+                    <p className="muted-text">{trainingInterpretation}</p>
+                    {latestTrainingRun.error && <p className="muted-text">{latestTrainingRun.error}</p>}
+                    {topTrainingFeatures.length ? (
+                      <div className="decision-list">
+                        {topTrainingFeatures.slice(0, 6).map((feature) => (
+                          <article key={feature.feature}>
+                            <div className="record-heading"><strong translate="no">{feature.feature}</strong><Pill tone={feature.importance > 0 ? 'good' : 'neutral'}>{feature.importance >= 0 ? '+' : ''}{feature.importance.toFixed(4)}</Pill></div>
+                            <small>Permutation importance, final validation fold</small>
+                          </article>
+                        ))}
+                      </div>
+                    ) : null}
+                    <p className="muted-text">These are research metrics before spread, commission, slippage, and execution latency. They are not proof of profitability.</p>
+                  </>
+                ) : <EmptyState title="No trained model yet">Ingest data, then start a walk-forward training job.</EmptyState>}
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Training Jobs</h2>
+                    <p>Ingestion and model jobs started during this backend session.</p>
+                  </div>
+                  <Pill>{trainingJobs.length}</Pill>
+                </div>
+                <div className="decision-list">
+                  {trainingJobs.map((job) => (
+                    <article key={job.id}>
+                      <div className="record-heading"><strong>{job.kind}</strong><Pill tone={job.status === 'completed' ? 'good' : job.status === 'failed' ? 'bad' : 'warn'}>{job.status}</Pill></div>
+                      <small>{formatEventTime(job.created_at)}</small>
+                      <p>{job.error || (job.result?.totals ? `Inserted ${job.result.totals.market_bars} bars, ${job.result.totals.macro_observations} macro observations, ${job.result.totals.economic_events} events.` : 'Job accepted.')}</p>
+                    </article>
+                  ))}
+                  {!trainingJobs.length && <EmptyState title="No training jobs">Data ingestion and model training jobs will appear here.</EmptyState>}
+                </div>
+              </section>
+            </div>
+
+            <div className="stack">
+              <form className="panel form" onSubmit={ingestTrainingData}>
+                <div className="panel-header">
+                  <div>
+                    <h2>Ingest Public Data</h2>
+                    <p>Build local datasets without paid market-data keys.</p>
+                  </div>
+                  <Pill tone="good">Free sources</Pill>
+                </div>
+                <div className="form-row">
+                  <Field label="Symbol"><input required name="training-symbol" autoComplete="off" spellCheck={false} value={trainingForm.symbol} onChange={(e) => setTrainingForm({ ...trainingForm, symbol: e.target.value })} /></Field>
+                  <Field label="Timeframe"><select name="training-timeframe" autoComplete="off" value={trainingForm.timeframe} onChange={(e) => setTrainingForm({ ...trainingForm, timeframe: e.target.value })}>{['M5', 'M15', 'M30', 'H1', 'D1'].map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
+                </div>
+                <Field label="Market Sources" hint="Comma-separated: yahoo,biquote,dukascopy,stooq. Yahoo maps XAUUSD to GC=F futures."><input name="market-sources" autoComplete="off" spellCheck={false} value={trainingForm.market_sources} onChange={(e) => setTrainingForm({ ...trainingForm, market_sources: e.target.value })} /></Field>
+                <label className="checkbox"><input type="checkbox" checked={trainingForm.include_macro} onChange={(e) => setTrainingForm({ ...trainingForm, include_macro: e.target.checked })} /> <span>Include FRED, ECB, BLS, SPDR holdings, and CFTC positioning data</span></label>
+                <label className="checkbox"><input type="checkbox" checked={trainingForm.include_calendar} onChange={(e) => setTrainingForm({ ...trainingForm, include_calendar: e.target.checked })} /> <span>Include public economic calendar data</span></label>
+                <button type="submit" className="primary" disabled={busy === 'ingest-training'}>{busy === 'ingest-training' ? 'Starting…' : 'Start Data Ingestion'}</button>
+              </form>
+
+              <form className="panel form" onSubmit={startTrainingRun}>
+                <div className="panel-header">
+                  <div>
+                    <h2>Train Research Model</h2>
+                    <p>Leakage-aware directional classifier with walk-forward validation.</p>
+                  </div>
+                  <Pill tone="warn">Research only</Pill>
+                </div>
+                <div className="form-row">
+                  <Field label="Training Source"><select name="training-source" autoComplete="off" value={trainingForm.source} onChange={(e) => setTrainingForm({ ...trainingForm, source: e.target.value })}>{['yahoo', 'biquote', 'dukascopy', 'stooq'].map((source) => <option key={source}>{source}</option>)}</select></Field>
+                  <Field label="Horizon Bars"><input name="horizon-bars" type="number" min="4" max="256" inputMode="numeric" autoComplete="off" value={trainingForm.horizon_bars} onChange={(e) => setTrainingForm({ ...trainingForm, horizon_bars: e.target.value })} /></Field>
+                </div>
+                <Field label="Minimum Rows"><input name="minimum-rows" type="number" min="240" max="100000" inputMode="numeric" autoComplete="off" value={trainingForm.min_rows} onChange={(e) => setTrainingForm({ ...trainingForm, min_rows: e.target.value })} /></Field>
+                <button type="submit" className="primary" disabled={busy === 'train-model'}>{busy === 'train-model' ? 'Starting…' : 'Start Training Job'}</button>
+                <button type="button" onClick={runTrainingPrediction} disabled={busy === 'predict-model' || !trainingRuns.some((run) => run.status === 'completed')}>{busy === 'predict-model' ? 'Inferring…' : 'Run Latest Inference'}</button>
+                {trainingPrediction && (
+                  <dl className="kv">
+                    <div><dt>Direction</dt><dd>{trainingPrediction.direction}</dd></div>
+                    <div><dt>Probability up</dt><dd>{formatPercent((trainingPrediction.probability_up ?? 0) * 100)}</dd></div>
+                    <div><dt>Suggested bias</dt><dd>{trainingPrediction.suggested_ai_bias}</dd></div>
+                    <div><dt>Data bar</dt><dd translate="no">{trainingPrediction.bar_timestamp?.slice(0, 16)}</dd></div>
+                  </dl>
+                )}
+                <p className="muted-text">Default horizon 16 means the model predicts the direction approximately four hours ahead on M15. Validation uses time-ordered folds with a matching purge gap.</p>
+              </form>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Source Boundary</h2>
+                    <p>What public data can and cannot teach the execution engine.</p>
+                  </div>
+                  <Pill tone="warn">Important</Pill>
+                </div>
+                <ul className="check-list">
+                  <li>Yahoo XAUUSD training uses GC=F futures as a proxy, not broker spot quotes.</li>
+                  <li>FRED, ECB, BLS, SPDR holdings, CFTC positioning, and calendar data describe macro regime, institutional demand, and event risk; they do not predict entries alone.</li>
+                  <li>SEC 13F holdings are quarterly and equity-centric, so they are deferred for this intraday gold model.</li>
+                  <li>Production use still requires broker-specific export, realistic-cost backtests, out-of-sample validation, and demo forward testing.</li>
+                </ul>
+              </section>
+            </div>
           </section>
         )}
 

@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .db import init_db
-from .routers import accounts, ai, analytics, backtests, bots, mt5, risk
+from .routers import accounts, ai, analytics, backtests, bots, mt5, risk, training
 from .routers.analytics import collect_equity_snapshots
 
 app = FastAPI(title="Money More MT5 Control Plane", version="0.1.0")
@@ -59,3 +59,4 @@ app.include_router(ai.router)
 app.include_router(risk.router)
 app.include_router(mt5.router)
 app.include_router(backtests.router)
+app.include_router(training.router)

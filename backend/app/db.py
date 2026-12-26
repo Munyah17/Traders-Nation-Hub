@@ -92,6 +92,84 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_equity_snapshots_unique
 CREATE INDEX IF NOT EXISTS idx_equity_snapshots_time
     ON equity_snapshots(timestamp);
 
+CREATE TABLE IF NOT EXISTS market_bars (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    source_symbol TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    open REAL NOT NULL,
+    high REAL NOT NULL,
+    low REAL NOT NULL,
+    close REAL NOT NULL,
+    volume REAL NOT NULL DEFAULT 0,
+    tick_volume REAL NOT NULL DEFAULT 0,
+    ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(source,symbol,timeframe,timestamp)
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_bars_lookup
+    ON market_bars(source,symbol,timeframe,timestamp);
+
+CREATE TABLE IF NOT EXISTS macro_series (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    value REAL,
+    metadata TEXT NOT NULL DEFAULT '{}',
+    ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(source,series_id,timestamp)
+);
+
+CREATE INDEX IF NOT EXISTS idx_macro_series_lookup
+    ON macro_series(source,series_id,timestamp);
+
+CREATE TABLE IF NOT EXISTS economic_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    timestamp TEXT NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
+    country TEXT NOT NULL DEFAULT '',
+    currency TEXT NOT NULL DEFAULT '',
+    importance TEXT NOT NULL DEFAULT '',
+    actual REAL,
+    forecast REAL,
+    previous REAL,
+    raw TEXT NOT NULL DEFAULT '{}',
+    ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(source,event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_economic_events_time
+    ON economic_events(timestamp);
+
+CREATE TABLE IF NOT EXISTS training_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL UNIQUE,
+    status TEXT NOT NULL DEFAULT 'queued',
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    source TEXT NOT NULL,
+    horizon_bars INTEGER NOT NULL DEFAULT 16,
+    rows_total INTEGER NOT NULL DEFAULT 0,
+    rows_train INTEGER NOT NULL DEFAULT 0,
+    rows_test INTEGER NOT NULL DEFAULT 0,
+    data_start TEXT NOT NULL DEFAULT '',
+    data_end TEXT NOT NULL DEFAULT '',
+    metrics TEXT NOT NULL DEFAULT '{}',
+    config TEXT NOT NULL DEFAULT '{}',
+    model_path TEXT NOT NULL DEFAULT '',
+    error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_training_runs_created
+    ON training_runs(created_at);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

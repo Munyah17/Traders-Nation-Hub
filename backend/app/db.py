@@ -42,6 +42,10 @@ CREATE TABLE IF NOT EXISTS bots (
     max_drawdown_percent REAL NOT NULL DEFAULT 6.0,
     max_positions INTEGER NOT NULL DEFAULT 2,
     max_spread_points INTEGER NOT NULL DEFAULT 350,
+    volatile_events_enabled INTEGER NOT NULL DEFAULT 0,
+    volatile_event_risk_percent REAL NOT NULL DEFAULT 0.25,
+    volatile_event_max_spread_points INTEGER NOT NULL DEFAULT 250,
+    volatile_event_max_positions INTEGER NOT NULL DEFAULT 1,
     magic INTEGER NOT NULL DEFAULT 90241001,
     control_file TEXT NOT NULL DEFAULT 'MoneyMore_control.csv',
     status_file TEXT NOT NULL DEFAULT 'MoneyMore_status.json',
@@ -60,6 +64,12 @@ CREATE TABLE IF NOT EXISTS ai_decisions (
     risk_multiplier REAL NOT NULL DEFAULT 1,
     rationale TEXT NOT NULL,
     payload TEXT NOT NULL DEFAULT '{}',
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    fallback INTEGER NOT NULL DEFAULT 0,
+    outcome_return_pct REAL,
+    outcome_direction_correct INTEGER,
+    outcome_evaluated_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -146,6 +156,32 @@ CREATE TABLE IF NOT EXISTS economic_events (
 CREATE INDEX IF NOT EXISTS idx_economic_events_time
     ON economic_events(timestamp);
 
+CREATE TABLE IF NOT EXISTS volatile_event_approvals (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    bot_id INTEGER NOT NULL REFERENCES bots(id) ON DELETE CASCADE,
+    event_source TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    event_timestamp TEXT NOT NULL,
+    event_title TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT 'XAUUSD',
+    approval_mode TEXT NOT NULL DEFAULT 'manual',
+    risk_percent REAL NOT NULL DEFAULT 0.25,
+    max_spread_points INTEGER NOT NULL DEFAULT 250,
+    max_positions INTEGER NOT NULL DEFAULT 1,
+    analysis TEXT NOT NULL DEFAULT '{}',
+    explanation TEXT NOT NULL DEFAULT '',
+    approved INTEGER NOT NULL DEFAULT 1,
+    approved_by TEXT NOT NULL DEFAULT 'dashboard-user',
+    approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(bot_id,event_source,event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_volatile_event_approvals_time
+    ON volatile_event_approvals(event_timestamp);
+
 CREATE TABLE IF NOT EXISTS training_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     job_id TEXT NOT NULL UNIQUE,
@@ -191,6 +227,26 @@ def init_db() -> None:
         bot_columns = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
         if "magic" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN magic INTEGER NOT NULL DEFAULT 90241001")
+        if "volatile_events_enabled" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN volatile_events_enabled INTEGER NOT NULL DEFAULT 0")
+        if "volatile_event_risk_percent" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_risk_percent REAL NOT NULL DEFAULT 0.25")
+        if "volatile_event_max_spread_points" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_max_spread_points INTEGER NOT NULL DEFAULT 250")
+        if "volatile_event_max_positions" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_max_positions INTEGER NOT NULL DEFAULT 1")
+        decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_decisions)")}
+        decision_migrations = [
+            ("provider", "ALTER TABLE ai_decisions ADD COLUMN provider TEXT NOT NULL DEFAULT ''"),
+            ("model", "ALTER TABLE ai_decisions ADD COLUMN model TEXT NOT NULL DEFAULT ''"),
+            ("fallback", "ALTER TABLE ai_decisions ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0"),
+            ("outcome_return_pct", "ALTER TABLE ai_decisions ADD COLUMN outcome_return_pct REAL"),
+            ("outcome_direction_correct", "ALTER TABLE ai_decisions ADD COLUMN outcome_direction_correct INTEGER"),
+            ("outcome_evaluated_at", "ALTER TABLE ai_decisions ADD COLUMN outcome_evaluated_at TEXT"),
+        ]
+        for column, statement in decision_migrations:
+            if column not in decision_columns:
+                conn.execute(statement)
         conn.commit()
 
 

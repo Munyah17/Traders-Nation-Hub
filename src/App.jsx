@@ -36,6 +36,7 @@ const navigation = [
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
+  { id: 'events', label: 'Event Trading', hint: 'Manual NFP approval' },
   { id: 'training', label: 'ML Training', hint: 'Data & validation' },
   { id: 'risk', label: 'Risk', hint: 'Limits & kill switch' },
   { id: 'backtests', label: 'Backtests', hint: 'Compile & validate' },
@@ -67,6 +68,11 @@ const pageCopy = {
     eyebrow: 'Decision Support',
     title: 'AI Governor',
     description: 'Evaluate market context and apply bounded bias or risk adjustments to running bots.',
+  },
+  events: {
+    eyebrow: 'High-Impact Events',
+    title: 'Event Trading',
+    description: 'Review NFP and other volatile USD events, then either explicitly approve one event or manually opt in through bot configuration.',
   },
   training: {
     eyebrow: 'Research',
@@ -366,6 +372,16 @@ function formatEventTime(value) {
   return Number.isNaN(date.getTime()) ? value : dateTimeFormatter.format(date)
 }
 
+function volatileEventKey(item) {
+  return item ? `${item.source}|${item.event_id}` : ''
+}
+
+function splitVolatileEventKey(key) {
+  const separator = String(key || '').indexOf('|')
+  if (separator < 0) return { source: '', event_id: '' }
+  return { source: key.slice(0, separator), event_id: key.slice(separator + 1) }
+}
+
 function App() {
   const menuButtonRef = useRef(null)
   const closeButtonRef = useRef(null)
@@ -395,12 +411,26 @@ function App() {
   const [accountForm, setAccountForm] = useState(emptyAccount)
   const [botForm, setBotForm] = useState(emptyBot)
   const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false })
+  const [aiStatus, setAiStatus] = useState(null)
+  const [aiProviders, setAiProviders] = useState([])
+  const [aiScorecard, setAiScorecard] = useState([])
+  const [aiConfigForm, setAiConfigForm] = useState({ provider: 'xai', model: '', base_url: '', api_key: '' })
   const [compileResult, setCompileResult] = useState(null)
   const [backtestJobs, setBacktestJobs] = useState([])
   const [trainingStatus, setTrainingStatus] = useState(null)
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
   const [trainingPrediction, setTrainingPrediction] = useState(null)
+  const [volatileEvents, setVolatileEvents] = useState([])
+  const [eventApprovals, setEventApprovals] = useState([])
+  const [eventAnalysis, setEventAnalysis] = useState(null)
+  const [eventForm, setEventForm] = useState({
+    bot_id: '',
+    event_key: '',
+    symbol: 'XAUUSD',
+    risk_percent: 0.25,
+    max_spread_points: 250,
+  })
   const [trainingForm, setTrainingForm] = useState({
     symbol: 'XAUUSD',
     timeframe: 'M15',
@@ -438,7 +468,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns] = await Promise.all([
+    const [nextAccounts, nextBots, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/ai/decisions'), []),
@@ -451,6 +481,11 @@ function App() {
       safe(api.get('/api/training/status'), null),
       safe(api.get('/api/training/jobs'), []),
       safe(api.get('/api/training/runs'), []),
+      safe(api.get('/api/event-trading/opportunities'), { events: [] }),
+      safe(api.get('/api/event-trading/approvals'), []),
+      safe(api.get('/api/ai/status'), null),
+      safe(api.get('/api/ai/providers'), { presets: [] }),
+      safe(api.get('/api/ai/scorecard'), []),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -464,6 +499,25 @@ function App() {
     setTrainingStatus(nextTrainingStatus)
     setTrainingJobs(nextTrainingJobs || [])
     setTrainingRuns(nextTrainingRuns || [])
+    const loadedVolatileEvents = nextVolatileEvents?.events || []
+    setVolatileEvents(loadedVolatileEvents)
+    setEventApprovals(nextEventApprovals || [])
+    setAiStatus(nextAiStatus)
+    setAiProviders(nextAiProviders?.presets || [])
+    setAiScorecard(nextAiScorecard || [])
+    setEventForm((current) => {
+      const next = { ...current }
+      const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
+      if (!validBot) next.bot_id = nextBots?.length ? String(nextBots[0].id) : ''
+      const validEvent = loadedVolatileEvents.some((item) => volatileEventKey(item) === next.event_key)
+      if (!validEvent && loadedVolatileEvents.length) {
+        const preferred = loadedVolatileEvents.find((item) => item.event_type === 'nfp' && item.phase !== 'expired')
+          || loadedVolatileEvents.find((item) => item.phase !== 'expired')
+          || loadedVolatileEvents[0]
+        next.event_key = volatileEventKey(preferred)
+      }
+      return next.bot_id === current.bot_id && next.event_key === current.event_key ? current : next
+    })
   }, [safe])
 
   useEffect(() => {
@@ -606,6 +660,90 @@ function App() {
     }
   }
 
+  function updateEventForm(changes) {
+    setEventForm((current) => ({ ...current, ...changes }))
+    setEventAnalysis(null)
+  }
+
+  function selectedVolatileEvent() {
+    return volatileEvents.find((item) => volatileEventKey(item) === eventForm.event_key) || null
+  }
+
+  async function reviewEventAnalysis() {
+    const { source, event_id: eventId } = splitVolatileEventKey(eventForm.event_key)
+    if (!eventForm.bot_id || !source || !eventId) {
+      setError('Select a bot and volatile event before reviewing analysis.')
+      return
+    }
+    const params = new URLSearchParams({
+      bot_id: String(eventForm.bot_id),
+      event_source: source,
+      event_id: eventId,
+      symbol: eventForm.symbol,
+    })
+    const result = await runAction('review-event', () => api.get(`/api/event-trading/analysis?${params.toString()}`), 'Event analysis loaded.')
+    if (result) setEventAnalysis(result.analysis)
+  }
+
+  function approveSelectedVolatileEvent() {
+    const item = selectedVolatileEvent()
+    const { source, event_id: eventId } = splitVolatileEventKey(eventForm.event_key)
+    if (!item || !eventAnalysis) {
+      setError('Review the event analysis before approving volatile-event execution.')
+      return
+    }
+    requestConfirmation({
+      eyebrow: 'Manual approval required',
+      title: `Approve ${item.title}?`,
+      message: `This arms only the selected event for the selected bot. Risk is capped at ${eventForm.risk_percent}% with spread cap ${eventForm.max_spread_points} points. The EA still requires post-release data, direction mapping, spread checks, and a closed-bar setup.`,
+      confirmLabel: 'Approve Event',
+      tone: 'danger',
+      action: () => runAction('approve-event', async () => {
+        const result = await api.post('/api/event-trading/approve', {
+          bot_id: Number(eventForm.bot_id),
+          event_source: source,
+          event_id: eventId,
+          symbol: eventForm.symbol,
+          risk_percent: Number(eventForm.risk_percent),
+          max_spread_points: Number(eventForm.max_spread_points),
+          max_positions: 1,
+        })
+        if (result?.analysis) setEventAnalysis(result.analysis)
+      }, `Approval recorded for ${item.title}.`),
+    })
+  }
+
+  function revokeVolatileEvent(approval) {
+    requestConfirmation({
+      eyebrow: 'Event control',
+      title: `Revoke ${approval.event_title}?`,
+      message: 'The event approval will be removed and the control file rewritten. If the bot is not manually configured for volatile events, this blocks the event.',
+      confirmLabel: 'Revoke Approval',
+      tone: 'danger',
+      action: () => runAction(`revoke-event-${approval.id}`, () => api.post('/api/event-trading/revoke', {
+        bot_id: approval.bot_id,
+        event_source: approval.event_source,
+        event_id: approval.event_id,
+      }), `Approval revoked for ${approval.event_title}.`),
+    })
+  }
+
+  function toggleVolatileConfiguration(bot) {
+    const enabling = !bot.volatile_events_enabled
+    requestConfirmation({
+      eyebrow: 'Bot configuration',
+      title: `${enabling ? 'Enable' : 'Disable'} volatile events for ${bot.name}?`,
+      message: enabling
+        ? 'This is a manual configuration opt-in. Future supported high-impact USD events can be armed without another click, but execution still uses neutral-until-released direction logic, reduced risk, spread caps, one position, and closed-bar confirmation.'
+        : 'Future volatile events will no longer be armed through configuration. Existing explicit approvals can still apply unless revoked.',
+      confirmLabel: enabling ? 'Enable in Configuration' : 'Disable Configuration',
+      tone: enabling ? 'danger' : 'neutral',
+      action: () => runAction(`volatile-config-${bot.id}`, () => api.patch(`/api/bots/${bot.id}`, {
+        volatile_events_enabled: enabling,
+      }), `Volatile-event configuration ${enabling ? 'enabled' : 'disabled'} for ${bot.name}.`),
+    })
+  }
+
   async function createAccount(event) {
     event.preventDefault()
     await runAction('create-account', async () => {
@@ -638,6 +776,25 @@ function App() {
         bot_id: aiForm.bot_id ? Number(aiForm.bot_id) : null,
       })
     }, 'Market analysis completed.')
+  }
+
+  async function saveAiConfig(event) {
+    event.preventDefault()
+    await runAction('save-ai-config', async () => {
+      await api.post('/api/ai/config', {
+        provider: aiConfigForm.provider,
+        model: aiConfigForm.model,
+        base_url: aiConfigForm.base_url,
+        api_key: aiConfigForm.api_key,
+      })
+      setAiConfigForm((current) => ({ ...current, api_key: '' }))
+    }, 'AI provider configuration saved.')
+  }
+
+  async function clearAiConfig() {
+    await runAction('clear-ai-config', async () => {
+      await api.delete('/api/ai/config')
+    }, 'External AI disabled; embedded rules engine is active.')
   }
 
   async function ingestTrainingData(event) {
@@ -771,6 +928,8 @@ function App() {
       ? 'Weak research signal only; it still requires broker-data and demo-forward validation.'
       : 'No reliable predictive edge demonstrated; keep this model research-only.'
     : 'Validation has not completed yet.'
+  const activeEventApprovals = eventApprovals.filter((approval) => approval.approved && !approval.revoked_at)
+  const selectedEvent = selectedVolatileEvent()
 
   return (
     <div className="shell">
@@ -1053,8 +1212,139 @@ function App() {
           </section>
         )}
 
+        {tab === 'events' && (
+          <section className="two-column" aria-label="Volatile event trading controls">
+            <div className="stack">
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Volatile USD Events</h2>
+                    <p>NFP, CPI, FOMC, and other supported high-impact releases. Nothing here trades automatically.</p>
+                  </div>
+                  <Pill tone="warn">Manual only</Pill>
+                </div>
+                <div className="decision-list">
+                  {volatileEvents.map((item) => {
+                    const key = volatileEventKey(item)
+                    const linkedApprovals = activeEventApprovals.filter((approval) => approval.event_source === item.source && approval.event_id === item.event_id)
+                    return (
+                      <article key={key} className={key === eventForm.event_key ? 'selected-record' : ''}>
+                        <div className="record-heading">
+                          <strong>{item.title}</strong>
+                          <Pill tone={item.event_type === 'nfp' ? 'warn' : item.phase === 'expired' ? 'muted' : 'neutral'}>{item.event_label}</Pill>
+                        </div>
+                        <small>{formatEventTime(item.timestamp)} · phase {item.phase} · USD bias {item.usd_bias}</small>
+                        <div className="metric-strip" role="group" aria-label="Event expectations">
+                          <span>Forecast <strong>{item.forecast ?? '—'}</strong></span>
+                          <span>Previous <strong>{item.previous ?? '—'}</strong></span>
+                          <span>Actual <strong>{item.actual ?? 'pending'}</strong></span>
+                        </div>
+                        <p>{item.summary}</p>
+                        <div className="button-row">
+                          <button type="button" onClick={() => updateEventForm({ event_key: key })}>{key === eventForm.event_key ? 'Selected' : 'Select Event'}</button>
+                          {linkedApprovals.length > 0 && <Pill tone="good">{linkedApprovals.length} approval{linkedApprovals.length === 1 ? '' : 's'}</Pill>}
+                        </div>
+                      </article>
+                    )
+                  })}
+                  {!volatileEvents.length && <EmptyState title="No volatile events loaded">Refresh the economic calendar or run training ingestion with calendar data enabled.</EmptyState>}
+                </div>
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Explicit Approvals</h2>
+                    <p>Event-specific manual approvals and explicit blocks.</p>
+                  </div>
+                  <Pill>{eventApprovals.length}</Pill>
+                </div>
+                <div className="decision-list">
+                  {eventApprovals.map((approval) => (
+                    <article key={approval.id}>
+                      <div className="record-heading">
+                        <strong>{approval.event_title}</strong>
+                        <Pill tone={approval.approved && !approval.revoked_at ? 'good' : 'bad'}>{approval.approved && !approval.revoked_at ? 'approved' : 'revoked'}</Pill>
+                      </div>
+                      <small>{formatEventTime(approval.event_timestamp)} · {approval.symbol} · risk {approval.risk_percent}% · spread cap {approval.max_spread_points}</small>
+                      <p>{approval.explanation}</p>
+                      {approval.approved && !approval.revoked_at && <button type="button" className="danger" onClick={() => revokeVolatileEvent(approval)}>Revoke</button>}
+                    </article>
+                  ))}
+                  {!eventApprovals.length && <EmptyState title="No approvals yet">Review an event analysis before creating the first explicit approval.</EmptyState>}
+                </div>
+              </section>
+            </div>
+
+            <div className="stack">
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Configuration Opt-In</h2>
+                    <p>Manual bot-level switch for future supported high-impact USD events.</p>
+                  </div>
+                  <Pill tone="warn">Off by default</Pill>
+                </div>
+                <div className="decision-list">
+                  {bots.map((bot) => (
+                    <article key={bot.id}>
+                      <div className="record-heading">
+                        <strong>{bot.name}</strong>
+                        <Pill tone={bot.volatile_events_enabled ? 'warn' : 'muted'}>{bot.volatile_events_enabled ? 'config enabled' : 'config off'}</Pill>
+                      </div>
+                      <small>{bot.symbols.join(' · ')} · event risk cap {bot.volatile_event_risk_percent}% · spread cap {bot.volatile_event_max_spread_points} · phase {bot.runtime?.event_phase || 'off'}</small>
+                      <p>{bot.volatile_events_enabled ? 'Future supported USD events can be armed because you manually enabled this configuration.' : 'This bot cannot use volatile-event mode unless you enable this configuration or approve a specific event.'}</p>
+                      <button type="button" className={bot.volatile_events_enabled ? 'danger' : 'primary'} onClick={() => toggleVolatileConfiguration(bot)}>{bot.volatile_events_enabled ? 'Disable Configuration' : 'Enable in Configuration'}</button>
+                    </article>
+                  ))}
+                  {!bots.length && <EmptyState title="No bots configured">Create a bot before enabling event trading.</EmptyState>}
+                </div>
+              </section>
+
+              <form className="panel form" onSubmit={(event) => { event.preventDefault(); reviewEventAnalysis() }}>
+                <div className="panel-header">
+                  <div>
+                    <h2>Analysis-Backed Approval</h2>
+                    <p>Review the deterministic plan first. Approval is specific to one bot, one event, and one symbol.</p>
+                  </div>
+                  <Pill tone="danger">Explicit consent</Pill>
+                </div>
+                <Field label="Bot"><select name="event-bot" autoComplete="off" value={eventForm.bot_id} onChange={(e) => updateEventForm({ bot_id: e.target.value })}>{bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></Field>
+                <Field label="Volatile Event"><select name="volatile-event" autoComplete="off" value={eventForm.event_key} onChange={(e) => updateEventForm({ event_key: e.target.value })}>{volatileEvents.map((item) => <option key={volatileEventKey(item)} value={volatileEventKey(item)}>{item.title} — {formatEventTime(item.timestamp)}</option>)}</select></Field>
+                <div className="form-row">
+                  <Field label="Symbol"><select name="event-symbol" autoComplete="off" value={eventForm.symbol} onChange={(e) => updateEventForm({ symbol: e.target.value })}>{['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCAD', 'USDCHF', 'AUDUSD', 'NZDUSD'].map((symbol) => <option key={symbol}>{symbol}</option>)}</select></Field>
+                  <Field label="Event Risk %"><input name="event-risk" type="number" step="0.05" min="0.05" max="0.5" inputMode="decimal" autoComplete="off" value={eventForm.risk_percent} onChange={(e) => updateEventForm({ risk_percent: e.target.value })} /></Field>
+                </div>
+                <Field label="Event Max Spread Points"><input name="event-spread" type="number" min="1" max="1000" inputMode="numeric" autoComplete="off" value={eventForm.max_spread_points} onChange={(e) => updateEventForm({ max_spread_points: e.target.value })} /></Field>
+                <div className="button-row">
+                  <button type="submit" className="primary" disabled={busy === 'review-event' || !eventForm.bot_id || !eventForm.event_key}>{busy === 'review-event' ? 'Reviewing…' : 'Review Analysis'}</button>
+                  <button type="button" className="danger" disabled={!eventAnalysis || busy === 'approve-event'} onClick={approveSelectedVolatileEvent}>{busy === 'approve-event' ? 'Approving…' : 'Approve This Event'}</button>
+                </div>
+                {eventAnalysis && (
+                  <article>
+                    <div className="record-heading">
+                      <strong>{selectedEvent?.title || 'Selected event'}</strong>
+                      <Pill tone={eventAnalysis.tradable ? 'good' : 'warn'}>{eventAnalysis.tradable ? 'tradable now' : 'not active yet'}</Pill>
+                    </div>
+                    <dl className="kv">
+                      <div><dt>Phase</dt><dd>{eventAnalysis.phase}</dd></div>
+                      <div><dt>USD bias</dt><dd>{eventAnalysis.usd_bias}</dd></div>
+                      <div><dt>Mapped direction</dt><dd>{eventAnalysis.symbol_direction}</dd></div>
+                      <div><dt>Confidence</dt><dd>{formatPercent((eventAnalysis.confidence ?? 0) * 100)}</dd></div>
+                    </dl>
+                    <p>{eventAnalysis.explanation}</p>
+                    {(eventAnalysis.warnings || []).map((warning) => <p className="muted-text" key={warning}>{warning}</p>)}
+                  </article>
+                )}
+                <p className="muted-text">Even after approval or configuration opt-in, the EA remains neutral until actual/forecast data produces a USD bias. It then uses reduced risk, a tighter spread cap, one position, and the normal closed-bar setup. Profit is not guaranteed.</p>
+              </form>
+            </div>
+          </section>
+        )}
+
         {tab === 'ai' && (
           <section className="two-column" aria-label="AI governor">
+            <div className="stack">
             <form className="panel form" onSubmit={analyze}>
               <div className="panel-header">
                 <div>
@@ -1071,9 +1361,30 @@ function App() {
               <Field label="Public News, Economic, or Market Context" hint="Paste public headlines, calendar events, or observations."><textarea name="market-context" rows="9" autoComplete="off" spellCheck={true} value={aiForm.context} onChange={(e) => setAiForm({ ...aiForm, context: e.target.value })} /></Field>
               <label className="checkbox"><input type="checkbox" checked={aiForm.apply} onChange={(e) => setAiForm({ ...aiForm, apply: e.target.checked })} /> <span>Apply resulting bias and risk multiplier to the selected running bot</span></label>
               <button type="submit" className="primary" disabled={busy === 'analyze'}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze Market Context'}</button>
-              <p className="muted-text">If OPENAI_API_KEY and AI_MODEL are configured, the backend uses the external model. Otherwise it uses the embedded deterministic event-risk engine.</p>
+              <p className="muted-text">Deterministic limits apply regardless of provider. The embedded rules engine takes over whenever the external provider is unconfigured or its output fails validation.</p>
             </form>
 
+            <form className="panel form" onSubmit={saveAiConfig}>
+              <div className="panel-header">
+                <div>
+                  <h2>AI Provider</h2>
+                  <p>Provider-independent analysis. Keys are DPAPI-encrypted and never returned by the API.</p>
+                </div>
+                <Pill tone={aiStatus?.external_ai_configured ? 'good' : 'muted'}>{aiStatus?.external_ai_configured && aiStatus.provider ? `${aiStatus.provider.provider}/${aiStatus.provider.model}` : 'embedded rules'}</Pill>
+              </div>
+              <Field label="Provider"><select name="ai-provider" autoComplete="off" value={aiConfigForm.provider} onChange={(e) => setAiConfigForm({ ...aiConfigForm, provider: e.target.value })}>{aiProviders.map((preset) => <option key={preset.name} value={preset.name}>{preset.name} ({preset.kind})</option>)}</select></Field>
+              <Field label="Model" hint={`Leave blank for the preset default${(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).default_model ? `: ${(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).default_model}` : ''}.`}><input name="ai-model" autoComplete="off" spellCheck={false} value={aiConfigForm.model} onChange={(e) => setAiConfigForm({ ...aiConfigForm, model: e.target.value })} /></Field>
+              <Field label="Base URL Override" hint="Only needed for custom or self-hosted endpoints."><input name="ai-base-url" autoComplete="off" spellCheck={false} placeholder={(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).base_url || ''} value={aiConfigForm.base_url} onChange={(e) => setAiConfigForm({ ...aiConfigForm, base_url: e.target.value })} /></Field>
+              <Field label="API Key" hint="Leave blank to keep the currently stored key."><input name="ai-api-key" type="password" autoComplete="off" value={aiConfigForm.api_key} onChange={(e) => setAiConfigForm({ ...aiConfigForm, api_key: e.target.value })} /></Field>
+              <div className="button-row">
+                <button type="submit" className="primary" disabled={busy === 'save-ai-config'}>{busy === 'save-ai-config' ? 'Saving…' : 'Save Provider'}</button>
+                <button type="button" className="danger" disabled={busy === 'clear-ai-config' || !aiStatus?.external_ai_configured} onClick={clearAiConfig}>{busy === 'clear-ai-config' ? 'Disabling…' : 'Disable External AI'}</button>
+              </div>
+              <p className="muted-text">Environment variables AI_PROVIDER, AI_MODEL, AI_BASE_URL and AI_API_KEY (or provider-specific keys) also work and take precedence over blank settings.</p>
+            </form>
+            </div>
+
+            <div className="stack">
             <section className="panel">
               <div className="panel-header">
                 <div>
@@ -1087,12 +1398,47 @@ function App() {
                   <article key={decision.id}>
                     <div className="record-heading"><strong>{decision.action}</strong><Pill tone={decision.risk_multiplier === 0 ? 'bad' : decision.risk_multiplier < 0.6 ? 'warn' : 'good'}>Risk ×{decision.risk_multiplier}</Pill></div>
                     <small>{decision.symbol} · Confidence {decision.confidence} · {formatEventTime(decision.created_at)}</small>
+                    <div className="metric-strip" role="group" aria-label="Decision engine and outcome">
+                      <span>Engine <strong>{decision.fallback ? 'fallback rules' : decision.provider ? `${decision.provider}/${decision.model}` : 'embedded rules'}</strong></span>
+                      {decision.outcome_return_pct != null && <span>Forward <strong>{decision.outcome_return_pct}%</strong></span>}
+                      {decision.outcome_direction_correct != null && <span>Direction <strong>{decision.outcome_direction_correct ? 'hit' : 'miss'}</strong></span>}
+                    </div>
                     <p>{decision.rationale}</p>
                   </article>
                 ))}
                 {!decisions.length && <EmptyState title="No AI decisions yet">Run an analysis to create the first bounded market decision.</EmptyState>}
               </div>
             </section>
+
+            <section className="panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Engine Scorecard</h2>
+                  <p>Outcome evidence per engine. Forward returns are facts, not proof of profit.</p>
+                </div>
+                <Pill>{aiScorecard.length}</Pill>
+              </div>
+              <div className="table-wrap">
+                <table>
+                  <thead>
+                    <tr><th scope="col">Engine</th><th scope="col">Decisions</th><th scope="col">Fallbacks</th><th scope="col">Avg Forward</th><th scope="col">Direction Hits</th></tr>
+                  </thead>
+                  <tbody>
+                    {aiScorecard.map((row) => (
+                      <tr key={row.engine}>
+                        <td><strong>{row.engine}</strong><small>{row.outcomes_evaluated} evaluated</small></td>
+                        <td>{row.decisions}</td>
+                        <td>{row.fallbacks}</td>
+                        <td>{row.avg_forward_return_pct != null ? `${row.avg_forward_return_pct}%` : '—'}</td>
+                        <td>{row.directional_hits + row.directional_misses > 0 ? `${row.directional_hits}/${row.directional_hits + row.directional_misses}` : '—'}</td>
+                      </tr>
+                    ))}
+                    {!aiScorecard.length && <tr><td colSpan="5"><EmptyState title="No scorecard data yet">Run analyses and ingest market bars; outcomes evaluate automatically every few minutes.</EmptyState></td></tr>}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+            </div>
           </section>
         )}
 

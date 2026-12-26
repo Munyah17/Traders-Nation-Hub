@@ -1,8 +1,7 @@
 import json
-import os
-import urllib.error
-import urllib.request
 from typing import Any
+
+from .ai_providers import AIProviderError, complete_chat, resolve_provider_config
 
 HIGH_IMPACT_TERMS = {
     "fomc": 0.0,
@@ -17,6 +16,24 @@ HIGH_IMPACT_TERMS = {
 }
 RISK_OFF_TERMS = {"inflation", "recession", "default", "crisis", "geopolitical", "tariff", "sanction"}
 RISK_ON_TERMS = {"growth", "rate cut", "stimulus", "peace", "strong earnings", "liquidity"}
+
+VALID_ACTIONS = {"allow", "allow-cautious", "reduce-risk", "block"}
+VALID_BIASES = {"neutral", "long_only", "short_only", "blocked"}
+
+SYSTEM_PROMPT = (
+    "You are a trading risk governor for an automated system. Return only JSON with keys: "
+    "action, confidence, risk_multiplier, ai_bias, news_block, rationale. "
+    "action must be one of allow, allow-cautious, reduce-risk, block. "
+    "risk_multiplier must be a number between 0 and 1. "
+    "confidence must be a number between 0 and 1. "
+    "ai_bias must be one of neutral, long_only, short_only, blocked. "
+    "news_block must be true or false. "
+    "Never claim certainty or guaranteed profit. Numerical risk enforcement happens outside your control."
+)
+
+
+class DecisionRejected(ValueError):
+    pass
 
 
 def deterministic_decision(symbol: str, timeframe: str, context: str) -> dict[str, Any]:
@@ -56,56 +73,108 @@ def deterministic_decision(symbol: str, timeframe: str, context: str) -> dict[st
     }
 
 
-def openai_compatible_decision(symbol: str, timeframe: str, context: str) -> dict[str, Any] | None:
-    api_key = os.environ.get("OPENAI_API_KEY", "").strip()
-    model = os.environ.get("AI_MODEL", "").strip()
-    if not api_key or not model:
-        return None
-    base_url = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    system = (
-        "You are a trading risk governor. Return only JSON with keys action, confidence, "
-        "risk_multiplier, ai_bias, news_block, rationale. Never claim certainty or guaranteed profit. "
-        "risk_multiplier must be between 0 and 1; ai_bias must be neutral, long_only, short_only, or blocked."
-    )
-    user = (
-        f"Symbol: {symbol}\nTimeframe: {timeframe}\nPublic context/news/economic notes:\n{context or 'No extra context supplied.'}\n"
-        "Decide whether automated trading should be allowed, reduced, or blocked right now."
-    )
-    request = urllib.request.Request(
-        base_url + "/chat/completions",
-        data=json.dumps({
-            "model": model,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            "temperature": 0.1,
-            "response_format": {"type": "json_object"},
-        }).encode(),
-        headers={"Content-Type": "application/json", "Authorization": f"Bearer {api_key}"},
-        method="POST",
-    )
+def extract_json_object(raw: str) -> dict:
+    text = raw.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        lines = [line for line in lines if not line.strip().startswith("```")]
+        text = "\n".join(lines).strip()
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
-            payload = json.loads(response.read().decode())
-        content = payload["choices"][0]["message"]["content"]
-        parsed = json.loads(content)
-    except (OSError, urllib.error.URLError, KeyError, ValueError, IndexError):
-        return None
-    multiplier = max(0.0, min(1.0, float(parsed.get("risk_multiplier", 0.5))))
-    bias = str(parsed.get("ai_bias", "neutral"))
-    if bias not in {"neutral", "long_only", "short_only", "blocked"}:
+        parsed = json.loads(text)
+    except ValueError:
+        start = text.find("{")
+        end = text.rfind("}")
+        if start == -1 or end <= start:
+            raise DecisionRejected("response contained no JSON object")
+        try:
+            parsed = json.loads(text[start : end + 1])
+        except ValueError as exc:
+            raise DecisionRejected(f"response JSON did not parse: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise DecisionRejected("response JSON was not an object")
+    return parsed
+
+
+def validate_decision(parsed: dict) -> tuple[dict[str, Any], list[str]]:
+    corrections = []
+    action = str(parsed.get("action", "")).strip().lower()
+    if action not in VALID_ACTIONS:
+        raise DecisionRejected(f"invalid action {action!r}")
+    raw_multiplier = parsed.get("risk_multiplier")
+    try:
+        multiplier = float(raw_multiplier)
+    except (TypeError, ValueError) as exc:
+        raise DecisionRejected("risk_multiplier missing or not numeric") from exc
+    if multiplier < 0.0 or multiplier > 1.0:
+        corrections.append(f"risk_multiplier {multiplier} clamped to [0,1]")
+        multiplier = max(0.0, min(1.0, multiplier))
+    try:
+        confidence = float(parsed.get("confidence", 0.5))
+    except (TypeError, ValueError):
+        confidence = 0.5
+        corrections.append("confidence not numeric; defaulted to 0.5")
+    confidence = max(0.0, min(1.0, confidence))
+    bias = str(parsed.get("ai_bias", "neutral")).strip().lower()
+    if bias not in VALID_BIASES:
+        corrections.append(f"ai_bias {bias!r} corrected to neutral")
         bias = "neutral"
-    return {
-        "mode": "openai-compatible",
-        "action": str(parsed.get("action", "allow-cautious"))[:40],
-        "confidence": max(0.0, min(1.0, float(parsed.get("confidence", 0.5)))),
+    news_block = parsed.get("news_block")
+    if not isinstance(news_block, bool):
+        news_block = multiplier == 0.0
+        corrections.append("news_block missing or non-boolean; derived from risk_multiplier")
+    rationale = str(parsed.get("rationale", "External AI returned no rationale."))[:2000]
+    if action == "block" and multiplier > 0.0:
+        multiplier = 0.0
+        corrections.append("action block forces risk_multiplier to 0")
+    decision = {
+        "action": action,
+        "confidence": confidence,
         "risk_multiplier": multiplier,
         "ai_bias": bias,
-        "news_block": bool(parsed.get("news_block", multiplier == 0)),
-        "rationale": str(parsed.get("rationale", "External AI returned no rationale."))[:2000],
+        "news_block": news_block,
+        "rationale": rationale,
     }
+    return decision, corrections
+
+
+def build_user_prompt(symbol: str, timeframe: str, context: str) -> str:
+    return (
+        f"Symbol: {symbol}\nTimeframe: {timeframe}\n"
+        f"Public context/news/economic notes:\n{context or 'No extra context supplied.'}\n"
+        "Decide whether automated trading should be allowed, reduced, or blocked right now."
+    )
+
+
+def external_decision(symbol: str, timeframe: str, context: str) -> dict[str, Any] | None:
+    config = resolve_provider_config()
+    if not config:
+        return None
+    try:
+        raw = complete_chat(config, SYSTEM_PROMPT, build_user_prompt(symbol, timeframe, context))
+        parsed = extract_json_object(raw)
+        decision, corrections = validate_decision(parsed)
+    except (AIProviderError, DecisionRejected) as exc:
+        fallback = deterministic_decision(symbol, timeframe, context)
+        fallback["fallback"] = True
+        fallback["fallback_reason"] = f"{config.provider}/{config.model}: {exc}"[:400]
+        fallback["provider"] = config.provider
+        fallback["model"] = config.model
+        return fallback
+    decision["mode"] = "external-ai"
+    decision["provider"] = config.provider
+    decision["model"] = config.model
+    decision["fallback"] = False
+    if corrections:
+        decision["corrections"] = corrections
+    return decision
 
 
 def analyze(symbol: str, timeframe: str, context: str) -> dict[str, Any]:
-    external = openai_compatible_decision(symbol, timeframe, context)
+    external = external_decision(symbol, timeframe, context)
     if external:
         return external
-    return deterministic_decision(symbol, timeframe, context)
+    decision = deterministic_decision(symbol, timeframe, context)
+    decision["fallback"] = False
+    decision["provider"] = ""
+    decision["model"] = ""
+    return decision

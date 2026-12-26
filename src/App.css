@@ -1046,6 +1046,14 @@ textarea::placeholder {
   gap: 8px;
 }
 
+.button-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
 .decision-list,
 .event-list {
   max-height: 700px;
@@ -1067,6 +1075,11 @@ textarea::placeholder {
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
+}
+
+.decision-list article.selected-record {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .record-heading {

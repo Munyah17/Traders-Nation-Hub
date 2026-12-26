@@ -46,6 +46,10 @@ class BotIn(BaseModel):
     max_drawdown_percent: float = 6.0
     max_positions: int = 2
     max_spread_points: int = 350
+    volatile_events_enabled: bool = False
+    volatile_event_risk_percent: float = 0.25
+    volatile_event_max_spread_points: int = 250
+    volatile_event_max_positions: int = 1
     magic: int | None = None
 
 
@@ -62,6 +66,10 @@ class BotPatch(BaseModel):
     max_drawdown_percent: float | None = None
     max_positions: int | None = None
     max_spread_points: int | None = None
+    volatile_events_enabled: bool | None = None
+    volatile_event_risk_percent: float | None = None
+    volatile_event_max_spread_points: int | None = None
+    volatile_event_max_positions: int | None = None
     magic: int | None = None
 
 

@@ -115,6 +115,20 @@ struct MMControl
    double   risk_percent;
    int      max_spread_points;
    long     control_version;
+   string   event_mode;
+   string   event_key;
+   string   event_title;
+   string   event_type;
+   long     event_pre_start_utc;
+   long     event_release_utc;
+   long     event_active_start_utc;
+   long     event_end_utc;
+   string   event_usd_bias;
+   double   event_risk_percent;
+   int      event_max_spread_points;
+   int      event_max_positions;
+   string   event_symbols;
+   string   event_source;
   };
 
 struct MMSnapshot
@@ -182,6 +196,20 @@ void ResetControl(MMControl &control)
    control.risk_percent    = -1.0;
    control.max_spread_points = -1;
    control.control_version = 0;
+   control.event_mode = "off";
+   control.event_key = "";
+   control.event_title = "";
+   control.event_type = "";
+   control.event_pre_start_utc = 0;
+   control.event_release_utc = 0;
+   control.event_active_start_utc = 0;
+   control.event_end_utc = 0;
+   control.event_usd_bias = "neutral";
+   control.event_risk_percent = 0.0;
+   control.event_max_spread_points = 0;
+   control.event_max_positions = 0;
+   control.event_symbols = "";
+   control.event_source = "";
   }
 
 //+------------------------------------------------------------------+
@@ -376,18 +404,144 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.max_spread_points = (int)MathMax(0, StringToInteger(value));
    else if(key == "control_version")
       control.control_version = StringToInteger(value);
+   else if(key == "event_mode")
+      control.event_mode = value;
+   else if(key == "event_key")
+      control.event_key = value;
+   else if(key == "event_title")
+      control.event_title = value;
+   else if(key == "event_type")
+      control.event_type = value;
+   else if(key == "event_pre_start_utc")
+      control.event_pre_start_utc = StringToInteger(value);
+   else if(key == "event_release_utc")
+      control.event_release_utc = StringToInteger(value);
+   else if(key == "event_active_start_utc")
+      control.event_active_start_utc = StringToInteger(value);
+   else if(key == "event_end_utc")
+      control.event_end_utc = StringToInteger(value);
+   else if(key == "event_usd_bias")
+      control.event_usd_bias = value;
+   else if(key == "event_risk_percent")
+      control.event_risk_percent = MathMax(0.0, MathMin(1.0, StringToDouble(value)));
+   else if(key == "event_max_spread_points")
+      control.event_max_spread_points = (int)MathMax(0, StringToInteger(value));
+   else if(key == "event_max_positions")
+      control.event_max_positions = (int)MathMax(0, StringToInteger(value));
+   else if(key == "event_symbols")
+      control.event_symbols = value;
+   else if(key == "event_source")
+      control.event_source = value;
+  }
+
+//+------------------------------------------------------------------+
+string MMCanonicalSymbol(const string symbol)
+  {
+   string text = "";
+   for(int i = 0; i < StringLen(symbol); i++)
+     {
+      ushort ch = StringGetCharacter(symbol, i);
+      if(ch >= 'a' && ch <= 'z')
+         ch = (ushort)(ch - 'a' + 'A');
+      if(ch >= 'A' && ch <= 'Z')
+         text += CharToString((uchar)ch);
+     }
+   if(StringFind(text, "GOLD", 0) == 0)
+      return "XAUUSD";
+   string prefixes[] = {"XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "AUDUSD", "NZDUSD", "USDJPY", "USDCAD", "USDCHF"};
+   for(int i = 0; i < ArraySize(prefixes); i++)
+      if(StringFind(text, prefixes[i], 0) == 0)
+         return prefixes[i];
+   return StringSubstr(text, 0, 6);
+  }
+
+//+------------------------------------------------------------------+
+int EventPhase(const MMControl &control)
+  {
+   if(control.event_mode != "armed" && control.event_mode != "watch")
+      return 0;
+   if(control.event_pre_start_utc <= 0 || control.event_active_start_utc <= 0 || control.event_end_utc <= 0)
+      return 0;
+   long now_utc = (long)g_clock.UtcNow();
+   if(now_utc < control.event_pre_start_utc)
+      return 0;
+   if(now_utc < control.event_active_start_utc)
+      return 1;
+   if(now_utc <= control.event_end_utc)
+      return 2;
+   return 3;
+  }
+
+//+------------------------------------------------------------------+
+string EventPhaseName(const MMControl &control)
+  {
+   switch(EventPhase(control))
+     {
+      case 1: return "pre-release-blackout";
+      case 2: return "post-release-window";
+      case 3: return "expired";
+      default: return control.event_mode == "armed" ? "scheduled" : "off";
+     }
+  }
+
+//+------------------------------------------------------------------+
+int EventDirectionForSymbol(const string symbol, const string usd_bias)
+  {
+   if(usd_bias != "strong" && usd_bias != "weak")
+      return MM_SIGNAL_NONE;
+   string canonical = MMCanonicalSymbol(symbol);
+   if(canonical == "USDJPY" || canonical == "USDCAD" || canonical == "USDCHF")
+      return usd_bias == "strong" ? MM_SIGNAL_BUY : MM_SIGNAL_SELL;
+   if(canonical == "XAUUSD" || canonical == "XAGUSD" || canonical == "EURUSD" ||
+      canonical == "GBPUSD" || canonical == "AUDUSD" || canonical == "NZDUSD")
+      return usd_bias == "strong" ? MM_SIGNAL_SELL : MM_SIGNAL_BUY;
+   return MM_SIGNAL_NONE;
+  }
+
+//+------------------------------------------------------------------+
+bool EventSymbolAllowed(const MMControl &control, const string symbol)
+  {
+   if(control.event_symbols == "")
+      return true;
+   string canonical = MMCanonicalSymbol(symbol);
+   string parts[];
+   int count = StringSplit(control.event_symbols, '|', parts);
+   for(int i = 0; i < count; i++)
+     {
+      string item = parts[i];
+      StringTrimLeft(item);
+      StringTrimRight(item);
+      if(item == symbol || MMCanonicalSymbol(item) == canonical)
+         return true;
+     }
+   return false;
   }
 
 //+------------------------------------------------------------------+
 double EffectiveRiskPercent(const MMControl &control)
   {
-   return control.risk_percent >= 0.0 ? control.risk_percent : InpRiskPercent;
+   double risk = control.risk_percent >= 0.0 ? control.risk_percent : InpRiskPercent;
+   if(EventPhase(control) == 2 && control.event_risk_percent > 0.0)
+      risk = MathMin(risk, control.event_risk_percent);
+   return risk;
   }
 
 //+------------------------------------------------------------------+
 int EffectiveMaxSpreadPoints(const MMControl &control)
   {
-   return control.max_spread_points >= 0 ? control.max_spread_points : InpMaxSpreadPoints;
+   int max_spread = control.max_spread_points >= 0 ? control.max_spread_points : InpMaxSpreadPoints;
+   if(EventPhase(control) == 2 && control.event_max_spread_points > 0)
+      max_spread = max_spread > 0 ? MathMin(max_spread, control.event_max_spread_points) : control.event_max_spread_points;
+   return max_spread;
+  }
+
+//+------------------------------------------------------------------+
+int EffectiveMaxPositions(const MMControl &control)
+  {
+   int max_positions = control.max_positions;
+   if(EventPhase(control) == 2 && control.event_max_positions > 0)
+      max_positions = MathMin(max_positions, control.event_max_positions);
+   return max_positions;
   }
 
 //+------------------------------------------------------------------+
@@ -644,7 +798,28 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
                   signal.direction == MM_SIGNAL_BUY ? "buy" : "sell");
       return false;
      }
-   if(g_traders[index].Count() > 0 || TotalPositions() >= control.max_positions)
+   int event_phase = EventPhase(control);
+   if(event_phase == 1)
+     {
+      PrintFormat("[SKIP] %s volatile-event pre-release blackout", g_symbols[index]);
+      return false;
+     }
+   if(event_phase == 2)
+     {
+      int event_direction = EventDirectionForSymbol(g_symbols[index], control.event_usd_bias);
+      if(!EventSymbolAllowed(control, g_symbols[index]))
+        {
+         PrintFormat("[SKIP] %s is outside the approved volatile-event symbol list", g_symbols[index]);
+         return false;
+        }
+      if(event_direction == MM_SIGNAL_NONE || signal.direction != event_direction)
+        {
+         PrintFormat("[SKIP] %s volatile-event gate blocks %s; USD bias %s requires direction %d",
+                     g_symbols[index], signal.direction == MM_SIGNAL_BUY ? "buy" : "sell", control.event_usd_bias, event_direction);
+         return false;
+        }
+     }
+   if(g_traders[index].Count() > 0 || TotalPositions() >= EffectiveMaxPositions(control))
       return false;
    if(TimeCurrent() < g_next_entry_allowed[index])
       return false;
@@ -821,7 +996,7 @@ void WriteStatus(const MMControl &control)
       return;
    g_last_status_write = now;
    string json = StringFormat(
-      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d}",
+      "{\"timestamp\":\"%s\",\"account\":%I64d,\"magic\":%I64u,\"enabled\":%s,\"kill_switch\":%s,\"halted\":%s,\"control_loaded\":%s,\"equity\":%.2f,\"balance\":%.2f,\"floating_profit\":%.2f,\"positions\":%d,\"symbols\":\"%s\",\"risk_multiplier\":%.2f,\"ai_bias\":\"%s\",\"control_version\":%I64d,\"risk_percent\":%.2f,\"max_spread_points\":%d,\"event_mode\":\"%s\",\"event_key\":\"%s\",\"event_phase\":\"%s\",\"event_usd_bias\":\"%s\",\"event_type\":\"%s\",\"event_symbols\":\"%s\",\"event_source\":\"%s\"}",
       TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS),
       AccountInfoInteger(ACCOUNT_LOGIN), InpMagic,
       control.enabled ? "true" : "false",
@@ -831,7 +1006,9 @@ void WriteStatus(const MMControl &control)
       AccountInfoDouble(ACCOUNT_EQUITY), AccountInfoDouble(ACCOUNT_BALANCE),
       TotalFloatingProfit(), TotalPositions(), g_symbols_key,
       control.risk_multiplier, control.ai_bias, control.control_version,
-      EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control));
+      EffectiveRiskPercent(control), EffectiveMaxSpreadPoints(control),
+      control.event_mode, control.event_key, EventPhaseName(control), control.event_usd_bias,
+      control.event_type, control.event_symbols, control.event_source);
    FileWriteString(handle, json);
    FileClose(handle);
   }

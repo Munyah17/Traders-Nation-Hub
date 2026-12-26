@@ -7,11 +7,24 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .db import init_db
-from .routers import accounts, ai, analytics, backtests, bots, mt5, risk, training
+from .routers import accounts, ai, analytics, backtests, bots, event_trading, mt5, risk, training
 from .routers.analytics import collect_equity_snapshots
+from .services.ai_outcomes import evaluate_pending_outcomes
+from .services.event_monitor import monitor_volatile_events
 
 app = FastAPI(title="Money More MT5 Control Plane", version="0.1.0")
 collector_task: asyncio.Task | None = None
+event_monitor_task: asyncio.Task | None = None
+outcome_task: asyncio.Task | None = None
+
+
+async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(evaluate_pending_outcomes)
+        except Exception:
+            pass
+        await asyncio.sleep(interval_seconds)
 
 app.add_middleware(
     CORSMiddleware,
@@ -24,17 +37,21 @@ app.add_middleware(
 
 @app.on_event("startup")
 async def startup() -> None:
-    global collector_task
+    global collector_task, event_monitor_task, outcome_task
     init_db()
     collector_task = asyncio.create_task(collect_equity_snapshots())
+    event_monitor_task = asyncio.create_task(monitor_volatile_events())
+    outcome_task = asyncio.create_task(evaluate_outcomes_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    if collector_task:
-        collector_task.cancel()
+    tasks = [task for task in (collector_task, event_monitor_task, outcome_task) if task]
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
         with suppress(asyncio.CancelledError):
-            await collector_task
+            await task
 
 
 @app.middleware("http")
@@ -60,3 +77,4 @@ app.include_router(risk.router)
 app.include_router(mt5.router)
 app.include_router(backtests.router)
 app.include_router(training.router)
+app.include_router(event_trading.router)

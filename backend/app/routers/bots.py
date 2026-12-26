@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 
 from ..db import execute, get_setting, row, rows
 from ..schemas import BotIn, BotPatch
-from ..services.control_plane import bot_runtime, write_bot_control
+from ..services.control_plane import bot_runtime, write_bot_control, write_bot_control_preserving
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
@@ -16,6 +16,7 @@ def public_bot(bot: dict, *, with_runtime: bool = False) -> dict:
     except ValueError:
         result["symbols"] = []
     result["ai_enabled"] = bool(result.get("ai_enabled"))
+    result["volatile_events_enabled"] = bool(result.get("volatile_events_enabled"))
     if with_runtime:
         result["runtime"] = bot_runtime(bot)
     return result
@@ -40,14 +41,16 @@ def create_bot(payload: BotIn) -> dict:
     bot_id = execute(
         """
         INSERT INTO bots(account_id,name,symbols,timeframe,strategy_mode,ai_enabled,max_risk_percent,
-                         max_daily_loss_percent,max_drawdown_percent,max_positions,max_spread_points)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                         max_daily_loss_percent,max_drawdown_percent,max_positions,max_spread_points,
+                         volatile_events_enabled,volatile_event_risk_percent,volatile_event_max_spread_points,volatile_event_max_positions)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             payload.account_id, payload.name, json.dumps(payload.symbols), payload.timeframe,
             payload.strategy_mode, int(payload.ai_enabled), payload.max_risk_percent,
             payload.max_daily_loss_percent, payload.max_drawdown_percent, payload.max_positions,
-            payload.max_spread_points,
+            payload.max_spread_points, int(payload.volatile_events_enabled), payload.volatile_event_risk_percent,
+            payload.volatile_event_max_spread_points, payload.volatile_event_max_positions,
         ),
     )
     return public_bot(get_bot_or_404(bot_id))
@@ -67,6 +70,7 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     for field in (
         "account_id", "name", "timeframe", "strategy_mode", "status", "max_risk_percent",
         "max_daily_loss_percent", "max_drawdown_percent", "max_positions", "max_spread_points",
+        "volatile_event_risk_percent", "volatile_event_max_spread_points", "volatile_event_max_positions",
     ):
         if field in changes:
             assignments.append(f"{field}=?")
@@ -77,9 +81,24 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     if "ai_enabled" in changes:
         assignments.append("ai_enabled=?")
         values.append(int(bool(changes["ai_enabled"])))
+    if "volatile_events_enabled" in changes:
+        assignments.append("volatile_events_enabled=?")
+        values.append(int(bool(changes["volatile_events_enabled"])))
     if assignments:
         assignments.append("updated_at=CURRENT_TIMESTAMP")
         execute(f"UPDATE bots SET {', '.join(assignments)} WHERE id=?", (*values, bot_id))
+    if any(field.startswith("volatile_event") for field in changes):
+        updated = get_bot_or_404(bot_id)
+        write_bot_control_preserving(updated)
+        if "volatile_events_enabled" in changes:
+            execute(
+                "INSERT INTO risk_events(bot_id,account_id,event_type,severity,message,payload) VALUES(?,?,?,?,?,?)",
+                (
+                    bot_id, updated.get("account_id"), "volatile-event-config", "warning",
+                    "Volatile-event configuration enabled" if changes["volatile_events_enabled"] else "Volatile-event configuration disabled",
+                    json.dumps({"enabled": bool(changes["volatile_events_enabled"])}),
+                ),
+            )
     return public_bot(get_bot_or_404(bot_id))
 
 

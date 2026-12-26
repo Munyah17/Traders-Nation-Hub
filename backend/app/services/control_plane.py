@@ -56,6 +56,7 @@ def write_control_file(
     symbols: list[str],
     risk_percent: float | None = None,
     max_spread_points: int | None = None,
+    event_fields: dict | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
     version: int | None = None,
@@ -78,6 +79,14 @@ def write_control_file(
         values.append(("risk_percent", f"{max(0.0, min(5.0, risk_percent)):.2f}"))
     if max_spread_points is not None:
         values.append(("max_spread_points", str(max(0, max_spread_points))))
+    if event_fields:
+        for key in (
+            "event_mode", "event_key", "event_title", "event_type", "event_pre_start_utc",
+            "event_release_utc", "event_active_start_utc", "event_end_utc", "event_usd_bias",
+            "event_risk_percent", "event_max_spread_points", "event_max_positions", "event_symbols", "event_source",
+        ):
+            if key in event_fields:
+                values.append((key, str(event_fields[key]).replace(",", " ").replace("\n", " ")[:100]))
     content = "".join(f"{key},{value}\n" for key, value in values)
     target = control_path(name, root)
     fd, temp_name = tempfile.mkstemp(prefix=target.name, dir=root)
@@ -90,6 +99,21 @@ def write_control_file(
             os.unlink(temp_name)
     set_setting(f"control_version_written:{name}", str(version))
     return target
+
+
+def read_control_file(name: str = CONTROL_FILE_NAME, root: Path | None = None) -> dict:
+    target = control_path(name, root)
+    if not target.is_file():
+        return {}
+    try:
+        result = {}
+        for line in target.read_text(encoding="ascii", errors="ignore").splitlines():
+            key, separator, value = line.partition(",")
+            if separator and key:
+                result[key.strip()] = value.strip()
+        return result
+    except OSError:
+        return {}
 
 
 def bot_files_root(bot: dict) -> Path:
@@ -112,6 +136,9 @@ def write_bot_control(
         symbols = []
     risk_percent = bot.get("max_risk_percent")
     max_spread = bot.get("max_spread_points")
+    from .event_trading import build_event_control
+
+    event_fields = build_event_control(bot)
     return write_control_file(
         enabled=enabled,
         kill_switch=kill_switch,
@@ -122,8 +149,33 @@ def write_bot_control(
         symbols=symbols,
         risk_percent=float(risk_percent) if risk_percent is not None else None,
         max_spread_points=int(max_spread) if max_spread is not None else None,
+        event_fields=event_fields,
         name=bot.get("control_file") or CONTROL_FILE_NAME,
         root=bot_files_root(bot),
+    )
+
+
+def control_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.lower() in {"1", "true", "yes", "on"}
+
+
+def write_bot_control_preserving(bot: dict) -> Path:
+    root = bot_files_root(bot)
+    existing = read_control_file(bot.get("control_file") or CONTROL_FILE_NAME, root)
+    try:
+        risk_multiplier = float(existing.get("risk_multiplier", "1.0"))
+    except ValueError:
+        risk_multiplier = 1.0
+    halted_by_default = bot.get("status") == "halted" or get_setting("global_kill_switch", "0") == "1"
+    return write_bot_control(
+        bot,
+        enabled=control_bool(existing.get("enabled"), bot.get("status") == "running"),
+        kill_switch=control_bool(existing.get("kill_switch"), halted_by_default),
+        risk_multiplier=max(0.0, min(1.0, risk_multiplier if existing else (0.0 if halted_by_default else 1.0))),
+        news_block=control_bool(existing.get("news_block"), False),
+        ai_bias=existing.get("ai_bias") or ("blocked" if halted_by_default else "neutral"),
     )
 
 
@@ -154,7 +206,10 @@ def bot_runtime(bot: dict, *, stale_after_seconds: int = EA_STALE_AFTER_SECONDS)
     if applied is not None and written > 0:
         result["control_version_applied"] = int(applied)
         result["acknowledged"] = bool(result["ea_connected"] and int(applied) >= written)
-    for key in ("enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent", "max_spread_points"):
+    for key in (
+        "enabled", "positions", "equity", "balance", "floating_profit", "halted", "risk_percent",
+        "max_spread_points", "event_mode", "event_key", "event_usd_bias", "event_phase",
+    ):
         if key in payload:
             result[f"ea_{key}"] = payload[key]
     return result

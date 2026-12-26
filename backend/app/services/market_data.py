@@ -263,9 +263,19 @@ def upsert_economic_events(records: list[dict]) -> int:
         before = conn.total_changes
         conn.executemany(
             """
-            INSERT OR IGNORE INTO economic_events(
+            INSERT INTO economic_events(
                 source,event_id,timestamp,title,country,currency,importance,actual,forecast,previous,raw
             ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(source,event_id) DO UPDATE SET
+                timestamp=excluded.timestamp,
+                title=excluded.title,
+                country=excluded.country,
+                currency=excluded.currency,
+                importance=excluded.importance,
+                actual=excluded.actual,
+                forecast=excluded.forecast,
+                previous=excluded.previous,
+                raw=excluded.raw
             """,
             [
                 (

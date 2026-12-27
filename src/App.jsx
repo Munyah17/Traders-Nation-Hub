@@ -48,6 +48,7 @@ const navigation = [
   { id: 'training', label: 'ML Training', hint: 'Data & validation' },
   { id: 'risk', label: 'Risk', hint: 'Limits & kill switch' },
   { id: 'backtests', label: 'Backtests', hint: 'Compile & validate' },
+  { id: 'broker', label: 'Broker Data', hint: 'Costs & history audit' },
   { id: 'logs', label: 'Logs', hint: 'Control events' },
 ]
 
@@ -101,6 +102,11 @@ const pageCopy = {
     eyebrow: 'Validation',
     title: 'Backtests',
     description: 'Compile the expert advisor and run traceable Strategy Tester jobs.',
+  },
+  broker: {
+    eyebrow: 'Broker Intelligence',
+    title: 'Broker Data',
+    description: 'Import read-only MT5 audits of broker history depth, spread quality, sessions, contract limits, and observed commission.',
   },
   logs: {
     eyebrow: 'Audit Trail',
@@ -157,6 +163,12 @@ function formatPercent(value, signed = false) {
   const numeric = numericValue(value)
   if (numeric === null) return '—'
   return `${signed && numeric > 0 ? '+' : ''}${percentFormatter.format(numeric)}%`
+}
+
+function formatNumber(value, digits = 2) {
+  const numeric = numericValue(value)
+  if (numeric === null) return '—'
+  return numeric.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: digits })
 }
 
 function formatHoldHours(value) {
@@ -448,6 +460,12 @@ function NavIcon({ id }) {
         <path d="M7 16v-5M12 16V7M17 16v-8" />
       </>
     ),
+    broker: (
+      <>
+        <path d="M4 7h16M4 12h16M4 17h16" />
+        <path d="M8 7v10M16 7v10" />
+      </>
+    ),
     logs: (
       <>
         <path d="M6 4h12M6 9h12M6 14h8M6 19h10" />
@@ -538,7 +556,9 @@ function App() {
   const [compileResult, setCompileResult] = useState(null)
   const [backtestJobs, setBacktestJobs] = useState([])
   const [testerReports, setTesterReports] = useState([])
+  const [brokerAudit, setBrokerAudit] = useState(null)
   const [tradesLive, setTradesLive] = useState(null)
+  const [executionQuality, setExecutionQuality] = useState(null)
   const [selectedReportId, setSelectedReportId] = useState('')
   const [reportDetail, setReportDetail] = useState(null)
   const [trainingStatus, setTrainingStatus] = useState(null)
@@ -593,7 +613,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -615,6 +635,8 @@ function App() {
       safe(api.get('/api/ai/scorecard'), []),
       safe(api.get('/api/trades/live'), null),
       safe(api.get('/api/event-trading/outcomes'), null),
+      safe(api.get('/api/broker-audit/latest'), null),
+      safe(api.get('/api/trades/execution'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -638,6 +660,8 @@ function App() {
     setAiScorecard(nextAiScorecard || [])
     setTradesLive(nextTradesLive)
     setEventOutcomes(nextEventOutcomes)
+    setBrokerAudit(nextBrokerAudit)
+    setExecutionQuality(nextExecutionQuality)
     setEventForm((current) => {
       const next = { ...current }
       const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
@@ -988,6 +1012,11 @@ function App() {
     if (result) setCompileResult(result)
   }
 
+  async function importBrokerAudit() {
+    const result = await runAction('import-broker-audit', () => api.post('/api/broker-audit/import', {}), 'Broker audit import checked.')
+    if (result) setBrokerAudit(await safe(api.get('/api/broker-audit/latest'), brokerAudit))
+  }
+
   async function selectTesterReport(reportId) {
     if (selectedReportId === reportId) {
       setSelectedReportId('')
@@ -1135,6 +1164,9 @@ function App() {
   const tradeCostImpact = totalTradeCommission + totalTradeSwap
   const winnerLabel = winningTradeCount === 1 ? 'winner' : 'winners'
   const loserLabel = losingTradeCount === 1 ? 'loser' : 'losers'
+  const executionSummary = executionQuality?.summary || {}
+  const executionAttempts = Array.isArray(executionQuality?.latest_attempts) ? executionQuality.latest_attempts : []
+  const executionBySymbol = Array.isArray(executionQuality?.by_symbol) ? executionQuality.by_symbol : []
   const winningTradesLabel = `${winningTradeCount} winning closed ${winningTradeCount === 1 ? 'trade' : 'trades'}`
   const losingTradesLabel = `${losingTradeCount} losing closed ${losingTradeCount === 1 ? 'trade' : 'trades'}`
   const eventGateReports = testerReports
@@ -1144,6 +1176,11 @@ function App() {
   const bestEventGateReport = eventGateReports.reduce((best, report) => (
     numericValue(report.net_profit) !== null && numericValue(report.net_profit) > (numericValue(best?.net_profit) ?? -Infinity) ? report : best
   ), null)
+  const brokerAuditSymbols = Array.isArray(brokerAudit?.symbols) ? brokerAudit.symbols : []
+  const priorityBrokerSymbols = brokerAuditSymbols.filter((item) => ['XAUUSD', 'EURUSD'].includes(item.symbol?.toUpperCase()))
+  const brokerAuditRun = brokerAudit?.run || {}
+  const brokerQualityAlerts = Array.isArray(brokerAudit?.quality_alerts) ? brokerAudit.quality_alerts : []
+  const xauAuditSymbol = brokerAuditSymbols.find((item) => item.symbol?.toUpperCase() === 'XAUUSD')
 
   return (
     <div className="shell">
@@ -1318,11 +1355,11 @@ function App() {
                   <tbody>
                     {accounts.map((account) => (
                       <tr key={account.id}>
-                        <td><strong>{account.label}</strong><small>{account.environment}</small></td>
-                        <td translate="no">{account.login}</td>
-                        <td translate="no">{account.server}</td>
-                        <td><Pill tone={toneForStatus(account.status)}>{account.status}</Pill></td>
-                        <td className="actions">
+                        <td data-label="Label"><strong>{account.label}</strong><small>{account.environment}</small></td>
+                        <td data-label="Login" translate="no">{account.login}</td>
+                        <td data-label="Server" translate="no">{account.server}</td>
+                        <td data-label="Status"><Pill tone={toneForStatus(account.status)}>{account.status}</Pill></td>
+                        <td data-label="Actions" className="actions">
                           <button type="button" disabled={busy === `test-mcp-${account.id}`} onClick={() => runAction(`test-mcp-${account.id}`, () => api.post(`/api/accounts/${account.id}/test-mcp`), `MCP test completed for ${account.label}.`)}>{busy === `test-mcp-${account.id}` ? 'Testing…' : 'Test MCP'}</button>
                           <button type="button" disabled={busy === `launch-${account.id}`} onClick={() => runAction(`launch-${account.id}`, () => api.post(`/api/accounts/${account.id}/launch-terminal`), `Terminal launch requested for ${account.label}.`)}>{busy === `launch-${account.id}` ? 'Launching…' : 'Launch'}</button>
                         </td>
@@ -1571,11 +1608,11 @@ function App() {
                       <tbody>
                         {eventGateReports.map((report) => (
                           <tr key={report.id}>
-                            <td translate="no"><strong>{report.id}</strong><br /><small>{report.symbol} {report.timeframe}</small></td>
-                            <td className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
-                            <td>{report.profit_factor ?? '—'}</td>
-                            <td>{report.total_trades ?? '—'}</td>
-                            <td translate="no"><small>{report.date_from} → {report.date_to}</small></td>
+                            <td data-label="Report" translate="no"><strong>{report.id}</strong><br /><small>{report.symbol} {report.timeframe}</small></td>
+                            <td data-label="Net Profit" className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
+                            <td data-label="PF">{report.profit_factor ?? '—'}</td>
+                            <td data-label="Trades">{report.total_trades ?? '—'}</td>
+                            <td data-label="Window" translate="no"><small>{report.date_from} → {report.date_to}</small></td>
                           </tr>
                         ))}
                       </tbody>
@@ -1748,11 +1785,11 @@ function App() {
                   <tbody>
                     {aiScorecard.map((row) => (
                       <tr key={row.engine}>
-                        <td><strong>{row.engine}</strong><small>{row.outcomes_evaluated} evaluated</small></td>
-                        <td>{row.decisions}</td>
-                        <td>{row.fallbacks}</td>
-                        <td>{row.avg_forward_return_pct != null ? `${row.avg_forward_return_pct}%` : '—'}</td>
-                        <td>{row.directional_hits + row.directional_misses > 0 ? `${row.directional_hits}/${row.directional_hits + row.directional_misses}` : '—'}</td>
+                        <td data-label="Engine"><strong>{row.engine}</strong><small>{row.outcomes_evaluated} evaluated</small></td>
+                        <td data-label="Decisions">{row.decisions}</td>
+                        <td data-label="Fallbacks">{row.fallbacks}</td>
+                        <td data-label="Avg Forward">{row.avg_forward_return_pct != null ? `${row.avg_forward_return_pct}%` : '—'}</td>
+                        <td data-label="Direction Hits">{row.directional_hits + row.directional_misses > 0 ? `${row.directional_hits}/${row.directional_hits + row.directional_misses}` : '—'}</td>
                       </tr>
                     ))}
                     {!aiScorecard.length && <tr><td colSpan="5"><EmptyState title="No scorecard data yet">Run analyses and ingest market bars; outcomes evaluate automatically every few minutes.</EmptyState></td></tr>}
@@ -1784,10 +1821,10 @@ function App() {
                       <tbody>
                         {marketCoverage.slice(0, 8).map((item) => (
                           <tr key={`${item.source}-${item.symbol}-${item.timeframe}`}>
-                            <td><strong>{item.source}</strong><small translate="no">{item.source_symbol}</small></td>
-                            <td translate="no">{item.symbol} {item.timeframe}</td>
-                            <td>{item.bars}</td>
-                            <td><small translate="no">{item.first_timestamp?.slice(0, 10)} → {item.latest_timestamp?.slice(0, 10)}</small></td>
+                            <td data-label="Source"><strong>{item.source}</strong><small translate="no">{item.source_symbol}</small></td>
+                            <td data-label="Instrument" translate="no">{item.symbol} {item.timeframe}</td>
+                            <td data-label="Bars">{item.bars}</td>
+                            <td data-label="Window"><small translate="no">{item.first_timestamp?.slice(0, 10)} → {item.latest_timestamp?.slice(0, 10)}</small></td>
                           </tr>
                         ))}
                       </tbody>
@@ -2000,12 +2037,12 @@ function App() {
                     <tbody>
                       {recentRevenueSnapshots.map((point) => (
                         <tr key={point.id ?? `${point.account}-${point.timestamp}`}>
-                          <td><strong translate="no">{point.timestamp}</strong></td>
-                          <td translate="no">{point.account}</td>
-                          <td>{formatAccountMoney(point.equity)}</td>
-                          <td>{formatAccountMoney(point.balance)}</td>
-                          <td>{formatSignedAccountMoney(point.floating_profit)}</td>
-                          <td>{point.positions ?? '—'}</td>
+                          <td data-label="Time"><strong translate="no">{point.timestamp}</strong></td>
+                          <td data-label="Account" translate="no">{point.account}</td>
+                          <td data-label="Equity">{formatAccountMoney(point.equity)}</td>
+                          <td data-label="Balance">{formatAccountMoney(point.balance)}</td>
+                          <td data-label="Floating P&L">{formatSignedAccountMoney(point.floating_profit)}</td>
+                          <td data-label="Positions">{point.positions ?? '—'}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -2061,13 +2098,13 @@ function App() {
                             const cost = numericValue(trade.cost) ?? 0
                             return (
                               <tr key={trade.position_id}>
-                                <td><strong translate="no">{trade.symbol}</strong><small translate="no">#{trade.position_id}</small></td>
-                                <td><Pill tone={trade.direction === 'buy' ? 'good' : 'bad'}>{trade.direction}</Pill></td>
-                                <td>{trade.volume}</td>
-                                <td><strong translate="no">{trade.open_time}</strong><small translate="no">@ {trade.open_price ?? '—'}</small></td>
-                                <td>{trade.closed ? <><strong translate="no">{trade.close_time}</strong><small translate="no">@ {trade.close_price ?? '—'}</small></> : <Pill tone="muted">Open</Pill>}</td>
-                                <td className={cost < 0 ? 'profit-negative' : cost > 0 ? 'profit-positive' : undefined}>{formatSignedAccountMoney(cost)}</td>
-                                <td className={result === null ? undefined : result >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(result)}</td>
+                                <td data-label="Trade"><strong translate="no">{trade.symbol}</strong><small translate="no">#{trade.position_id}</small></td>
+                                <td data-label="Direction"><Pill tone={trade.direction === 'buy' ? 'good' : 'bad'}>{trade.direction}</Pill></td>
+                                <td data-label="Volume">{trade.volume}</td>
+                                <td data-label="Opened"><strong translate="no">{trade.open_time}</strong><small translate="no">@ {trade.open_price ?? '—'}</small></td>
+                                <td data-label="Closed">{trade.closed ? <><strong translate="no">{trade.close_time}</strong><small translate="no">@ {trade.close_price ?? '—'}</small></> : <Pill tone="muted">Open</Pill>}</td>
+                                <td data-label="Costs" className={cost < 0 ? 'profit-negative' : cost > 0 ? 'profit-positive' : undefined}>{formatSignedAccountMoney(cost)}</td>
+                                <td data-label="Result" className={result === null ? undefined : result >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(result)}</td>
                               </tr>
                             )
                           })}
@@ -2078,6 +2115,88 @@ function App() {
                 </section>
               </>
             )}
+
+            <section className="panel wide" aria-label="Execution quality telemetry">
+              <div className="panel-header">
+                <div>
+                  <h2>Execution Quality</h2>
+                  <p>Intended versus actual entry prices, spread at submission, rejections, and linked server transactions.</p>
+                </div>
+                <Pill tone={executionQuality?.available ? 'good' : 'muted'}>{executionQuality?.available ? `${executionSummary.attempts || 0} attempts` : 'waiting'}</Pill>
+              </div>
+              {!executionQuality?.available ? (
+                <EmptyState title="No execution telemetry yet">{executionQuality?.message || 'Attach the updated expert advisor. Telemetry appears after the first entry attempt or transaction.'}</EmptyState>
+              ) : (
+                <>
+                  <div className="metric-strip" role="group" aria-label="Execution quality summary">
+                    <span>Success <strong>{formatPercent((executionSummary.success_rate ?? 0) * 100)}</strong></span>
+                    <span>Avg abs slippage <strong>{formatNumber(executionSummary.avg_abs_slippage_points, 1)} pts</strong></span>
+                    <span>Worst adverse <strong>{formatNumber(executionSummary.worst_adverse_slippage_points, 1)} pts</strong></span>
+                    <span>Avg spread <strong>{formatNumber(executionSummary.avg_spread_points, 1)} pts</strong></span>
+                    <span>P95 spread <strong>{formatNumber(executionSummary.p95_spread_points, 1)} pts</strong></span>
+                    <span>Transactions <strong>{executionSummary.transactions || 0}</strong></span>
+                  </div>
+                  {executionSummary.rejections?.length ? (
+                    <div className="decision-list compact-list">
+                      {executionSummary.rejections.map((item) => (
+                        <article key={item.reason}>
+                          <div className="record-heading"><strong>{item.reason}</strong><Pill tone="warn">{item.count}</Pill></div>
+                          <small>Rejected or locally blocked entry attempts in the loaded telemetry tail.</small>
+                        </article>
+                      ))}
+                    </div>
+                  ) : null}
+                  {executionBySymbol.length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr><th scope="col">Symbol</th><th scope="col">Attempts</th><th scope="col">Fill success</th><th scope="col">Avg abs slippage</th><th scope="col">Worst adverse</th><th scope="col">Avg / P95 spread</th></tr>
+                        </thead>
+                        <tbody>
+                          {executionBySymbol.map((item) => (
+                            <tr key={item.symbol}>
+                              <td><strong translate="no">{item.symbol}</strong></td>
+                              <td>{item.attempts} · {item.failed} failed</td>
+                              <td>{formatPercent((item.success_rate ?? 0) * 100)}</td>
+                              <td>{formatNumber(item.avg_abs_slippage_points, 1)} pts</td>
+                              <td>{formatNumber(item.worst_adverse_slippage_points, 1)} pts</td>
+                              <td translate="no">{formatNumber(item.avg_spread_points, 1)} / {formatNumber(item.p95_spread_points, 1)} pts</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                  <h3>Latest Entry Attempts</h3>
+                  {executionAttempts.length ? (
+                    <div className="table-wrap deals-scroll" tabIndex={0} role="region" aria-label="Execution telemetry table">
+                      <table>
+                        <thead>
+                          <tr><th scope="col">Time</th><th scope="col">Setup</th><th scope="col">Order</th><th scope="col">Intended / fill</th><th scope="col">Slippage</th><th scope="col">Spread</th><th scope="col">Result</th></tr>
+                        </thead>
+                        <tbody>
+                          {executionAttempts.slice(0, 20).map((item, index) => {
+                            const opened = item.extra_fields?.opened === 'true'
+                            return (
+                              <tr key={`${item.time}-${item.order || item.event}-${index}`}>
+                                <td><small translate="no">{item.time}</small></td>
+                                <td><strong>{item.event}</strong><small translate="no">{item.symbol} · {item.order_type} · {formatNumber(item.volume, 2)} lots</small></td>
+                                <td><small translate="no">{item.order ? `#${item.order}` : 'not submitted'}</small><small>{item.transactions?.length ? `${item.transactions.length} linked` : 'no linked transaction'}</small></td>
+                                <td translate="no">{formatNumber(item.intended_price, 5)} / {formatNumber(item.executed_price, 5)}</td>
+                                <td className={numericValue(item.slippage_points) > 0 ? 'profit-negative' : numericValue(item.slippage_points) < 0 ? 'profit-positive' : undefined}>{formatNumber(item.slippage_points, 1)} pts</td>
+                                <td>{formatNumber(item.spread_points, 1)} pts</td>
+                                <td><Pill tone={opened ? 'good' : 'warn'}>{opened ? 'filled' : 'not filled'}</Pill><small>{item.retcode_description || '—'}</small></td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : <EmptyState title="No attempts in telemetry tail">Entry attempts will appear after the strategy evaluates a valid setup.</EmptyState>}
+                  {executionQuality.truncated_to_tail ? <p className="muted-text">Telemetry file is large; the dashboard analyzed the latest tail only.</p> : null}
+                </>
+              )}
+            </section>
           </section>
         )}
 
@@ -2230,14 +2349,14 @@ function App() {
                 <tbody>
                   {testerReports.map((report) => (
                     <tr key={report.id} className={`report-row${selectedReportId === report.id ? ' selected-report-row' : ''}`} onClick={() => selectTesterReport(report.id)}>
-                      <td translate="no"><strong>{report.id}</strong></td>
-                      <td>{report.symbol || '—'} {report.timeframe}</td>
-                      <td><small>{report.date_from} → {report.date_to}</small></td>
-                      <td><Pill tone={report.net_profit > 0 ? 'good' : report.net_profit < 0 ? 'bad' : 'muted'}>{report.net_profit != null ? report.net_profit.toFixed(2) : '—'}</Pill></td>
-                      <td>{report.profit_factor != null ? report.profit_factor.toFixed(2) : '—'}</td>
-                      <td>{report.win_rate != null ? `${report.win_rate.toFixed(1)}%` : '—'}</td>
-                      <td>{report.total_trades != null ? report.total_trades : '—'}</td>
-                      <td>{report.sharpe_ratio != null ? report.sharpe_ratio.toFixed(2) : '—'}</td>
+                      <td data-label="Run" translate="no"><strong>{report.id}</strong></td>
+                      <td data-label="Symbol">{report.symbol || '—'} {report.timeframe}</td>
+                      <td data-label="Window"><small>{report.date_from} → {report.date_to}</small></td>
+                      <td data-label="Net Profit"><Pill tone={report.net_profit > 0 ? 'good' : report.net_profit < 0 ? 'bad' : 'muted'}>{report.net_profit != null ? report.net_profit.toFixed(2) : '—'}</Pill></td>
+                      <td data-label="Profit Factor">{report.profit_factor != null ? report.profit_factor.toFixed(2) : '—'}</td>
+                      <td data-label="Win Rate">{report.win_rate != null ? `${report.win_rate.toFixed(1)}%` : '—'}</td>
+                      <td data-label="Trades">{report.total_trades != null ? report.total_trades : '—'}</td>
+                      <td data-label="Sharpe">{report.sharpe_ratio != null ? report.sharpe_ratio.toFixed(2) : '—'}</td>
                     </tr>
                   ))}
                   {!testerReports.length && <tr><td colSpan="8"><EmptyState title="No tester reports">Run the Strategy Tester; reports are read from the tester_runs directory.</EmptyState></td></tr>}
@@ -2287,14 +2406,14 @@ function App() {
                         <tbody>
                           {reportDetail.deals.map((deal) => (
                             <tr key={deal.deal}>
-                              <td><small translate="no">{deal.time}</small></td>
-                              <td>{deal.type}</td>
-                              <td>{deal.direction || '—'}</td>
-                              <td>{deal.volume || ''}</td>
-                              <td translate="no">{deal.price || ''}</td>
-                              <td><strong className={deal.profit > 0 ? 'profit-positive' : deal.profit < 0 ? 'profit-negative' : undefined}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
-                              <td translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
-                              <td><small translate="no">{deal.comment}</small></td>
+                              <td data-label="Time"><small translate="no">{deal.time}</small></td>
+                              <td data-label="Type">{deal.type}</td>
+                              <td data-label="Dir">{deal.direction || '—'}</td>
+                              <td data-label="Volume">{deal.volume || ''}</td>
+                              <td data-label="Price" translate="no">{deal.price || ''}</td>
+                              <td data-label="Profit"><strong className={deal.profit > 0 ? 'profit-positive' : deal.profit < 0 ? 'profit-negative' : undefined}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
+                              <td data-label="Balance" translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
+                              <td data-label="Comment"><small translate="no">{deal.comment}</small></td>
                             </tr>
                           ))}
                         </tbody>
@@ -2306,6 +2425,107 @@ function App() {
             )}
           </section>
           </>
+        )}
+
+        {tab === 'broker' && (
+          <section className="page-grid" aria-label="Broker data audit and cost intelligence">
+            <div className="stats-grid">
+              <Card title="Audit" value={brokerAudit?.available ? 'Imported' : 'Missing'} detail={brokerAudit?.available ? `${brokerAudit.symbol_count} symbols · ${brokerAuditRun.row_count || 0} rows` : 'No broker audit in database'} tone={brokerAudit?.available ? 'good' : 'warn'} />
+              <Card title="XAUUSD Spread P95" value={formatNumber(xauAuditSymbol?.tick_quality?.spread_p95_pts, 1)} detail="points in the sampled recent broker ticks" tone={numericValue(xauAuditSymbol?.tick_quality?.spread_p95_pts) !== null ? 'neutral' : 'muted'} />
+              <Card title="XAUUSD M1 Bars" value={formatNumber(xauAuditSymbol?.history_depth?.m1_copied, 0)} detail={xauAuditSymbol?.history_depth?.m1_first ? `since ${xauAuditSymbol.history_depth.m1_first}` : 'broker history depth unavailable'} />
+              <Card title="Commission / lot" value={formatNumber(xauAuditSymbol?.commission?.commission_per_lot_per_side, 2)} detail="observed per side from deal history when available" />
+            </div>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Broker Audit Import</h2>
+                  <p>Read-only terminal audit used to replace modeled costs with broker-specific facts.</p>
+                </div>
+                <button type="button" className="primary" onClick={importBrokerAudit} disabled={busy === 'import-broker-audit'}>{busy === 'import-broker-audit' ? 'Importing…' : 'Import Audit'}</button>
+              </div>
+              {!brokerAudit?.available ? (
+                <EmptyState title="No broker audit imported">
+                  Compile <span translate="no">MoneyMoreDataAudit.mq5</span>, close MetaTrader 5, run <span translate="no">python tools/run_mt5_data_audit.py</span>, then import the generated audit. The script is read-only: it does not place, modify, or close trades.
+                </EmptyState>
+              ) : (
+                <>
+                  <dl className="kv">
+                    <div><dt>Broker / server</dt><dd translate="no">{brokerAuditRun.company || '—'} · {brokerAuditRun.account_server || '—'}</dd></div>
+                    <div><dt>Imported</dt><dd>{formatEventTime(brokerAuditRun.imported_at)}</dd></div>
+                    <div><dt>Audit finished</dt><dd translate="no">{brokerAuditRun.finished_at || '—'}</dd></div>
+                    <div><dt>Account currency</dt><dd translate="no">{brokerAuditRun.account_currency || '—'}</dd></div>
+                    <div><dt>Leverage</dt><dd>{brokerAuditRun.leverage ? `1:${brokerAuditRun.leverage}` : '—'}</dd></div>
+                    <div><dt>Terminal connected</dt><dd>{brokerAuditRun.connected ? 'yes' : 'no'}</dd></div>
+                    <div><dt>Audit source</dt><dd><small translate="no">{brokerAuditRun.source_path}</small></dd></div>
+                  </dl>
+                  {brokerQualityAlerts.length ? (
+                    <div className="error-banner" role="status">
+                      <strong>Data-quality warnings</strong>
+                      <span>{brokerQualityAlerts.map((alert) => `${alert.symbol}: ${alert.flags.join(', ')}`).join(' · ')}</span>
+                    </div>
+                  ) : <p className="muted-text">No immediate history or tick-quality warnings were detected for the priority symbols.</p>}
+                  <p className="muted-text">Use this evidence before trusting tight-stop or micro-scalp tests. Yahoo futures/proxy data cannot prove broker spot execution costs.</p>
+                </>
+              )}
+            </section>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Symbol Cost & History Matrix</h2>
+                  <p>Broker bars, sampled spread distribution, observed commission, and contract constraints.</p>
+                </div>
+                <Pill>{brokerAuditSymbols.length} symbols</Pill>
+              </div>
+              {brokerAuditSymbols.length ? (
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th scope="col">Symbol</th>
+                        <th scope="col">M1 depth</th>
+                        <th scope="col">Spread median / P95</th>
+                        <th scope="col">Tick sample</th>
+                        <th scope="col">Commission</th>
+                        <th scope="col">Contract constraints</th>
+                        <th scope="col">Flags</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(priorityBrokerSymbols.length ? [...priorityBrokerSymbols, ...brokerAuditSymbols.filter((item) => !priorityBrokerSymbols.includes(item))] : brokerAuditSymbols).slice(0, 16).map((item) => (
+                        <tr key={item.symbol}>
+                          <td><strong translate="no">{item.symbol}</strong><small>{item.description || ' '}</small></td>
+                          <td><strong>{formatNumber(item.history_depth?.m1_copied, 0)}</strong><small translate="no">{item.history_depth?.m1_first || '—'}</small></td>
+                          <td translate="no">{formatNumber(item.tick_quality?.spread_median_pts, 1)} / {formatNumber(item.tick_quality?.spread_p95_pts, 1)} pts<small>max {formatNumber(item.tick_quality?.spread_max_pts, 1)} pts</small></td>
+                          <td>{formatNumber(item.tick_quality?.recent_copied, 0)}<small>{item.tick_quality?.zero_or_negative_spread || 0} zero/negative</small></td>
+                          <td translate="no">{formatNumber(item.commission?.commission_per_lot_per_side, 2)}<small>per lot per side</small></td>
+                          <td><small translate="no">min {formatNumber(item.volume_min, 2)} · step {formatNumber(item.volume_step, 2)} · stop level {item.stops_level >= 0 ? item.stops_level : '—'}</small></td>
+                          <td>{item.flags?.length ? <small>{item.flags.join('; ')}</small> : <Pill tone="good">usable data</Pill>}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <EmptyState title="No symbol audit rows">Import a broker audit to populate the matrix.</EmptyState>}
+            </section>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>How To Use This Evidence</h2>
+                  <p>Broker-specific validation sequence before live or demo-forward automation.</p>
+                </div>
+                <Pill tone="warn">required before edge claims</Pill>
+              </div>
+              <div className="decision-list">
+                <article><div className="record-heading"><strong>1. Generate the audit</strong><Pill tone="neutral">read-only</Pill></div><p>Run the audit against the exact account/server whose spreads, sessions, commission, and contract specifications will execute trades.</p></article>
+                <article><div className="record-heading"><strong>2. Compare costs to stops</strong><Pill tone="warn">critical</Pill></div><p>If sampled P95 spread is a large fraction of the stop, micro-scalp expectancy is fragile even when gross-price research looks positive.</p></article>
+                <article><div className="record-heading"><strong>3. Re-train on broker bars</strong><Pill tone="neutral">next step</Pill></div><p>Use broker-specific M1/M5/M15 export or tick-derived bars before treating validation as execution evidence.</p></article>
+                <article><div className="record-heading"><strong>4. Shadow-test before automation</strong><Pill tone="good">capital protection</Pill></div><p>Record what the model would have done before allowing it to alter live entries or risk.</p></article>
+              </div>
+            </section>
+          </section>
         )}
 
         {tab === 'logs' && (

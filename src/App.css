@@ -1579,3 +1579,173 @@ summary:hover {
 .micro-scalp-warning .ack-row input {
   margin-top: 0.2rem;
 }
+
+/* ---- Mobile card-table transformation: rows become stacked cards with labels ---- */
+@media (max-width: 640px) {
+  .table-wrap {
+    border: 0;
+    overflow-x: visible;
+  }
+
+  .table-wrap table,
+  .table-wrap tbody {
+    display: block;
+    min-width: 0;
+    width: 100%;
+  }
+
+  /* display:none rather than the visually-hidden pattern: table-header-group layout
+     ignores width/overflow constraints, so clipped cells still overflow the page.
+     Every cell carries its own data-label, so no information is lost. */
+  .table-wrap thead {
+    display: none;
+  }
+
+  .table-wrap caption {
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    border-radius: var(--radius-md) var(--radius-md) 0 0;
+  }
+
+  .table-wrap tr {
+    display: block;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-bottom: 0;
+    background: var(--surface);
+  }
+
+  .table-wrap tr:last-child {
+    border-bottom: 1px solid var(--border);
+    border-radius: 0 0 var(--radius-md) var(--radius-md);
+  }
+
+  .table-wrap caption + thead + tbody tr:first-child,
+  .table-wrap tbody tr:first-child {
+    border-radius: 0;
+  }
+
+  .table-wrap tr + tr {
+    margin-top: 0;
+  }
+
+  .table-wrap td {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 14px;
+    padding: 6px 0;
+    border-bottom: 0;
+    text-align: end;
+  }
+
+  .table-wrap td::before {
+    content: attr(data-label);
+    flex: 0 0 auto;
+    color: var(--muted);
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+  }
+
+  .table-wrap td strong,
+  .table-wrap td small {
+    display: block;
+  }
+
+  /* empty-state colspan rows span full width without a label */
+  .table-wrap td[colspan] {
+    display: block;
+    text-align: start;
+  }
+
+  .table-wrap td[colspan]::before {
+    content: none;
+  }
+
+  /* actions cells stack buttons full-width */
+  .table-wrap td.actions {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .table-wrap td.actions::before {
+    align-self: flex-start;
+  }
+
+  .table-wrap td.actions button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 640px) {
+  /* long unbreakable values (report ids, timestamps, file paths) must be allowed
+     to shrink below content width and wrap inside mobile card cells */
+  .table-wrap td > * {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+/* ---- Space optimisation on small phones ---- */
+@media (max-width: 640px) {
+  /* stat cards and key-value pairs are compact content: two per row halves the
+     vertical cost of long dashboards instead of one mostly-empty row each */
+  .stats-grid,
+  .readiness-grid,
+  .kv {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .stats-grid .card,
+  .kv > div {
+    min-width: 0;
+    padding: 10px 12px;
+  }
+
+  .stats-grid .card dd,
+  .stats-grid .card .card-value,
+  .kv dd {
+    overflow-wrap: anywhere;
+  }
+
+  /* tighter vertical rhythm on the page header without dropping context */
+  .topbar-copy h1 {
+    font-size: 1.45rem;
+    line-height: 1.2;
+  }
+
+  .topbar-copy p {
+    font-size: 0.88rem;
+  }
+
+  /* metric strips wrap instead of forcing width */
+  .metric-strip {
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 640px) {
+  .stats-grid .stat-card,
+  .kv > div {
+    min-width: 0;
+    padding: 10px 12px;
+  }
+
+  .stats-grid .stat-card strong,
+  .stats-grid .stat-card small,
+  .kv dd {
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 640px) {
+  /* truncated detail text loses real information on narrow cards; wrap instead */
+  .stats-grid .stat-card small {
+    overflow: visible;
+    text-overflow: unset;
+    white-space: normal;
+  }
+}

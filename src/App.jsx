@@ -241,7 +241,7 @@ function useColorScheme() {
     const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]')
     if (colorSchemeMeta) colorSchemeMeta.content = storedColorScheme || 'light dark'
     const themeColorMeta = document.querySelector('meta[name="theme-color"]')
-    if (themeColorMeta) themeColorMeta.content = renderedColorScheme === 'dark' ? '#090c0f' : '#f4f7f5'
+    if (themeColorMeta) themeColorMeta.content = renderedColorScheme === 'dark' ? '#090c0f' : '#ffffff'
   }, [storedColorScheme, renderedColorScheme])
 
   const toggleColorScheme = useCallback(() => {

@@ -13,7 +13,7 @@
           const override = stored === 'light' || stored === 'dark' ? stored : null
           document.querySelector('meta[name="color-scheme"]').content = override || 'light dark'
           const systemScheme = window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-          document.querySelector('meta[name="theme-color"]').content = (override || systemScheme) === 'dark' ? '#090c0f' : '#f4f7f5'
+          document.querySelector('meta[name="theme-color"]').content = (override || systemScheme) === 'dark' ? '#090c0f' : '#ffffff'
         } catch {
           document.querySelector('meta[name="color-scheme"]').content = 'light dark'
         }

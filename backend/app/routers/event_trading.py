@@ -86,6 +86,12 @@ def analysis(bot_id: int, event_source: str, event_id: str, symbol: str = "XAUUS
     return {"event": event, "analysis": analyze_event(event, canonical)}
 
 
+@router.get("/outcomes")
+def outcomes() -> dict:
+    from ..services.event_trading import compute_event_outcomes
+    return compute_event_outcomes()
+
+
 @router.get("/approvals")
 def approvals(bot_id: int | None = None, limit: int = 100) -> list[dict]:
     limit = max(1, min(300, limit))

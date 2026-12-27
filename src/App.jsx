@@ -449,12 +449,13 @@ function App() {
   const [trainingPrediction, setTrainingPrediction] = useState(null)
   const [volatileEvents, setVolatileEvents] = useState([])
   const [eventApprovals, setEventApprovals] = useState([])
+  const [eventOutcomes, setEventOutcomes] = useState(null)
   const [eventAnalysis, setEventAnalysis] = useState(null)
   const [eventForm, setEventForm] = useState({
     bot_id: '',
     event_key: '',
     symbol: 'XAUUSD',
-    risk_percent: 0.25,
+    risk_percent: 2,
     max_spread_points: 250,
   })
   const [trainingForm, setTrainingForm] = useState({
@@ -494,7 +495,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -515,6 +516,7 @@ function App() {
       safe(api.get('/api/ai/providers'), { presets: [] }),
       safe(api.get('/api/ai/scorecard'), []),
       safe(api.get('/api/trades/live'), null),
+      safe(api.get('/api/event-trading/outcomes'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -537,6 +539,7 @@ function App() {
     setAiProviders(nextAiProviders?.presets || [])
     setAiScorecard(nextAiScorecard || [])
     setTradesLive(nextTradesLive)
+    setEventOutcomes(nextEventOutcomes)
     setEventForm((current) => {
       const next = { ...current }
       const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
@@ -1006,6 +1009,32 @@ function App() {
     : 'Validation has not completed yet.'
   const activeEventApprovals = eventApprovals.filter((approval) => approval.approved && !approval.revoked_at)
   const selectedEvent = selectedVolatileEvent()
+  const reportById = new Map(testerReports.map((report) => [report.id, report]))
+  const scalpPositiveWindow = reportById.get('scalp_flatten_20260501_20260624')
+  const scalpValidation = reportById.get('scalp_flatten_validate_20261201_20261220') || reportById.get('be_validate_on1p2_20261201_20261220')
+  const breakEvenValidationOn = reportById.get('be_validate_on1p2_20261201_20261220')
+  const breakEvenValidationOff = reportById.get('be_validate_off_20261201_20261220')
+  const h2SwingValidation = reportById.get('swing_h2_7d_validate_20261201_20261220')
+  const maxHoldValidation = reportById.get('maxhold_1h_validation_20261204')
+  const validationEvidence = [
+    { label: 'M15 scalp positive window', report: scalpPositiveWindow, note: 'Promising positive window, but not enough by itself.' },
+    { label: 'M15 scalp December validation', report: scalpValidation, note: 'Out-of-sample validation remained negative.' },
+    { label: 'H2 swing December validation', report: h2SwingValidation, note: 'Native H2 execution verified, but the sample is small and negative.' },
+    { label: 'Maximum-hold mechanical validation', report: maxHoldValidation, note: 'Confirms time exits mechanically; not profitability evidence.' },
+  ].filter((item) => item.report)
+  const breakEvenLossReduction = breakEvenValidationOn && breakEvenValidationOff
+    ? numericValue(breakEvenValidationOn.net_profit) - numericValue(breakEvenValidationOff.net_profit)
+    : null
+  const validationHasEdge = numericValue(scalpValidation?.net_profit) > 0
+    && numericValue(scalpValidation?.profit_factor) >= 1.1
+    && numericValue(scalpValidation?.total_trades) >= 50
+  const validationChecks = [
+    { label: 'Holding-horizon presets', passed: horizonPresets.length > 0, detail: `${horizonPresets.length || 0} scalp/swing presets available` },
+    { label: 'Native H2 execution evidence', passed: Boolean(h2SwingValidation), detail: h2SwingValidation ? 'PERIOD_H2 report exists' : 'No H2 report found' },
+    { label: 'Maximum-hold exit evidence', passed: Boolean(maxHoldValidation), detail: maxHoldValidation ? 'Time-exit report exists' : 'No maximum-hold report found' },
+    { label: 'Break-even comparison evidence', passed: Boolean(breakEvenValidationOn && breakEvenValidationOff), detail: breakEvenLossReduction !== null ? `Loss changed by ${formatSignedAccountMoney(breakEvenLossReduction)} versus disabled` : 'Comparison reports unavailable' },
+    { label: 'Dependable profit edge', passed: validationHasEdge, detail: validationHasEdge ? 'Validation passed minimum evidence threshold' : 'Not demonstrated; do not treat as live-money ready' },
+  ]
 
   return (
     <div className="shell">
@@ -1308,7 +1337,7 @@ function App() {
                 <div className="panel-header">
                   <div>
                     <h2>Volatile USD Events</h2>
-                    <p>NFP, CPI, FOMC, and other supported high-impact releases. Nothing here trades automatically.</p>
+                    <p>NFP, CPI, FOMC, and other supported high-impact releases. No event is armed unless you opt in or approve it.</p>
                   </div>
                   <Pill tone="warn">Manual only</Pill>
                 </div>
@@ -1363,6 +1392,40 @@ function App() {
                   {!eventApprovals.length && <EmptyState title="No approvals yet">Review an event analysis before creating the first explicit approval.</EmptyState>}
                 </div>
               </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Event Profit Evidence</h2>
+                    <p>Real account outcomes attributed to approved volatile-event windows. This measures results; it does not prove a future edge.</p>
+                  </div>
+                  <Pill tone={signedTone(eventOutcomes?.totals?.net_profit)}>{eventOutcomes?.totals?.events_with_trades || 0} events with trades</Pill>
+                </div>
+                <div className="stats-grid">
+                  <Card title="Event Net Profit" value={formatSignedAccountMoney(eventOutcomes?.totals?.net_profit)} detail="tagged plus time-window-inferred trades" tone={signedTone(eventOutcomes?.totals?.net_profit)} />
+                  <Card title="Tagged Trades" value={eventOutcomes?.totals?.tagged_trades ?? '—'} detail="exact |EV order-comment attribution" />
+                  <Card title="Wins" value={eventOutcomes?.totals?.wins ?? '—'} detail={`${eventOutcomes?.totals?.losses ?? 0} losses`} />
+                  <Card title="Trades Report" value={eventOutcomes?.available ? 'Live' : 'Unavailable'} detail={eventOutcomes?.available ? 'terminal history loaded' : 'waiting for EA report'} tone={eventOutcomes?.available ? 'good' : 'warn'} />
+                </div>
+                {eventOutcomes?.note && <p className="muted-text">{eventOutcomes.note}</p>}
+                <div className="decision-list">
+                  {(eventOutcomes?.events || []).filter((item) => item.tagged?.trades || item.window_inferred?.trades).map((item) => (
+                    <article key={`${item.event_source}:${item.event_id}`}>
+                      <div className="record-heading">
+                        <strong>{item.event_title}</strong>
+                        <Pill tone={signedTone(item.net_profit)}>{formatSignedAccountMoney(item.net_profit)}</Pill>
+                      </div>
+                      <small>{formatEventTime(item.event_timestamp)} · {item.symbol} · tagged {item.tagged?.trades || 0} · inferred {item.window_inferred?.trades || 0}</small>
+                      <div className="metric-strip" role="group" aria-label="Event outcome breakdown">
+                        <span>Tagged net <strong>{formatSignedAccountMoney(item.tagged?.net_profit)}</strong></span>
+                        <span>Inferred net <strong>{formatSignedAccountMoney(item.window_inferred?.net_profit)}</strong></span>
+                        <span>Wins/Losses <strong>{(item.tagged?.wins || 0) + (item.window_inferred?.wins || 0)}/{(item.tagged?.losses || 0) + (item.window_inferred?.losses || 0)}</strong></span>
+                      </div>
+                    </article>
+                  ))}
+                  {eventOutcomes && !(eventOutcomes.events || []).some((item) => item.tagged?.trades || item.window_inferred?.trades) && <EmptyState title="No event trades attributed yet">Approved events have not produced attributed trades in the EA report.</EmptyState>}
+                </div>
+              </section>
             </div>
 
             <div className="stack">
@@ -1402,7 +1465,7 @@ function App() {
                 <Field label="Volatile Event"><select name="volatile-event" autoComplete="off" value={eventForm.event_key} onChange={(e) => updateEventForm({ event_key: e.target.value })}>{volatileEvents.map((item) => <option key={volatileEventKey(item)} value={volatileEventKey(item)}>{item.title} — {formatEventTime(item.timestamp)}</option>)}</select></Field>
                 <div className="form-row">
                   <Field label="Symbol"><select name="event-symbol" autoComplete="off" value={eventForm.symbol} onChange={(e) => updateEventForm({ symbol: e.target.value })}>{['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCAD', 'USDCHF', 'AUDUSD', 'NZDUSD'].map((symbol) => <option key={symbol}>{symbol}</option>)}</select></Field>
-                  <Field label="Event Risk %"><input name="event-risk" type="number" step="0.05" min="0.05" max="0.5" inputMode="decimal" autoComplete="off" value={eventForm.risk_percent} onChange={(e) => updateEventForm({ risk_percent: e.target.value })} /></Field>
+                  <Field label="Event Risk %"><input name="event-risk" type="number" step="0.05" min="0.05" max="2" inputMode="decimal" autoComplete="off" value={eventForm.risk_percent} onChange={(e) => updateEventForm({ risk_percent: e.target.value })} /></Field>
                 </div>
                 <Field label="Event Max Spread Points"><input name="event-spread" type="number" min="1" max="1000" inputMode="numeric" autoComplete="off" value={eventForm.max_spread_points} onChange={(e) => updateEventForm({ max_spread_points: e.target.value })} /></Field>
                 <div className="button-row">
@@ -1421,6 +1484,19 @@ function App() {
                       <div><dt>Mapped direction</dt><dd>{eventAnalysis.symbol_direction}</dd></div>
                       <div><dt>Confidence</dt><dd>{formatPercent((eventAnalysis.confidence ?? 0) * 100)}</dd></div>
                     </dl>
+                    {eventAnalysis.historical_reactions?.available ? (
+                      <>
+                        <div className="metric-strip" role="group" aria-label="Historical event reaction evidence">
+                          <span>Samples <strong>{eventAnalysis.historical_reactions.samples}</strong></span>
+                          <span>Direction hit rate <strong>{formatPercent(eventAnalysis.historical_reactions.hit_rate)}</strong></span>
+                          <span>Median 2h favorable <strong>{formatPercent(eventAnalysis.historical_reactions.median_favorable_end_pct, true)}</strong></span>
+                          <span>Median 2h range <strong>{formatPercent(eventAnalysis.historical_reactions.median_range_pct)}</strong></span>
+                        </div>
+                        <p className="muted-text">{eventAnalysis.historical_reactions.summary}</p>
+                      </>
+                    ) : (
+                      <p className="muted-text">{eventAnalysis.historical_reactions?.summary || 'Historical reaction evidence is unavailable for this event.'}</p>
+                    )}
                     <p>{eventAnalysis.explanation}</p>
                     {(eventAnalysis.warnings || []).map((warning) => <p className="muted-text" key={warning}>{warning}</p>)}
                   </article>
@@ -1785,6 +1861,63 @@ function App() {
 
         {tab === 'trades' && (
           <section className="page-grid" aria-label="Trades analytics">
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Strategy Validation & Profitability</h2>
+                  <p>Tester evidence for whether the engine is ready to pursue live profits.</p>
+                </div>
+                <Pill tone={validationHasEdge ? 'good' : 'warn'}>{validationHasEdge ? 'Evidence threshold met' : 'Edge unproven'}</Pill>
+              </div>
+              <p><strong>Current verdict:</strong> {validationHasEdge ? 'The minimum validation threshold was met, but demo forward testing is still required before live money.' : 'Do not treat the strategy as a dependable money-making edge yet. Positive windows exist, but out-of-sample validation is still negative or too small.'}</p>
+              <div className="stats-grid">
+                <Card title="M15 scalp positive window" value={formatSignedAccountMoney(scalpPositiveWindow?.net_profit)} detail={`PF ${scalpPositiveWindow?.profit_factor ?? '—'} · ${scalpPositiveWindow?.total_trades ?? '—'} trades`} tone={signedTone(scalpPositiveWindow?.net_profit)} />
+                <Card title="M15 December validation" value={formatSignedAccountMoney(scalpValidation?.net_profit)} detail={`PF ${scalpValidation?.profit_factor ?? '—'} · ${scalpValidation?.total_trades ?? '—'} trades`} tone={signedTone(scalpValidation?.net_profit)} />
+                <Card title="H2 swing validation" value={formatSignedAccountMoney(h2SwingValidation?.net_profit)} detail={`PF ${h2SwingValidation?.profit_factor ?? '—'} · ${h2SwingValidation?.total_trades ?? '—'} trades`} tone={signedTone(h2SwingValidation?.net_profit)} />
+                <Card title="Break-even protection effect" value={formatSignedAccountMoney(breakEvenLossReduction)} detail="December loss change versus break-even disabled" tone={signedTone(breakEvenLossReduction)} />
+              </div>
+              {validationEvidence.length ? (
+                <div className="table-wrap">
+                  <table>
+                    <caption>Key Strategy Tester evidence used for the profitability verdict</caption>
+                    <thead>
+                      <tr><th scope="col">Evidence</th><th scope="col">Window</th><th scope="col">Net Profit</th><th scope="col">Profit Factor</th><th scope="col">Win Rate</th><th scope="col">Trades</th><th scope="col">Interpretation</th></tr>
+                    </thead>
+                    <tbody>
+                      {validationEvidence.map(({ label, report, note }) => (
+                        <tr key={report.id}>
+                          <td><strong>{label}</strong><br /><small translate="no">{report.symbol} {report.timeframe}</small></td>
+                          <td translate="no">{report.date_from} → {report.date_to}</td>
+                          <td className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
+                          <td>{report.profit_factor ?? '—'}</td>
+                          <td>{report.win_rate != null ? `${report.win_rate}%` : '—'}</td>
+                          <td>{report.total_trades ?? '—'}</td>
+                          <td>{note}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <EmptyState title="No validation reports found">Run Strategy Tester validation before drawing profitability conclusions.</EmptyState>}
+              <div className="table-wrap">
+                <table>
+                  <caption>Implementation and mechanics checks visible from the current backend and report artifacts</caption>
+                  <thead>
+                    <tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Evidence</th></tr>
+                  </thead>
+                  <tbody>
+                    {validationChecks.map((check) => (
+                      <tr key={check.label}>
+                        <td>{check.label}</td>
+                        <td><Pill tone={check.passed ? 'good' : 'warn'}>{check.passed ? 'Passed' : 'Not proven'}</Pill></td>
+                        <td>{check.detail}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
             {!tradesLive?.available ? (
               <section className="panel wide">
                 <div className="panel-header">

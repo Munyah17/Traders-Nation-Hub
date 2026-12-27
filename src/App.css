@@ -1,5 +1,5 @@
 * {
-  scrollbar-color: #3b4652 transparent;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
 
@@ -14,11 +14,11 @@
 
 *::-webkit-scrollbar-thumb {
   border-radius: 999px;
-  background: #3b4652;
+  background: var(--scrollbar-thumb);
 }
 
 *::-webkit-scrollbar-thumb:hover {
-  background: #4c5967;
+  background: var(--scrollbar-thumb-hover);
 }
 
 .shell {
@@ -38,7 +38,7 @@
   left: 12px;
   padding: 9px 12px;
   border-radius: var(--radius-sm);
-  color: #06110d;
+  color: var(--accent-contrast);
   background: var(--accent-strong);
   font-weight: 700;
   text-decoration: none;
@@ -61,7 +61,7 @@
   padding: 22px 16px;
   overflow-y: auto;
   border-right: 1px solid var(--border);
-  background: #0c1014;
+  background: var(--sidebar-bg);
 }
 
 .menu-button,
@@ -86,7 +86,7 @@
   height: 38px;
   place-items: center;
   border-radius: 8px;
-  color: #06110d;
+  color: var(--accent-contrast);
   background: var(--accent);
   font-size: 12px;
   font-weight: 850;
@@ -153,7 +153,7 @@
 
 .nav-list a:hover {
   color: var(--text-strong);
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--subtle-surface);
 }
 
 .nav-list a.active {
@@ -345,21 +345,35 @@ button {
 }
 
 button:hover:not(:disabled) {
-  border-color: #4a5663;
-  background: #1b2229;
+  border-color: var(--control-hover-border);
+  background: var(--control-hover-bg);
 }
 
 button:active:not(:disabled) {
-  background: #202832;
+  background: var(--control-active-bg);
 }
 
 button:disabled {
   opacity: 0.56;
 }
 
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.theme-toggle svg {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+}
+
 button.primary {
   border-color: var(--accent);
-  color: #06110d;
+  color: var(--accent-contrast);
   background: var(--accent);
 }
 
@@ -369,25 +383,25 @@ button.primary:hover:not(:disabled) {
 }
 
 button.secondary {
-  border-color: rgba(110, 168, 254, 0.38);
-  color: #a8c8ff;
+  border-color: color-mix(in srgb, var(--info) 42%, transparent);
+  color: var(--info-text);
   background: var(--info-quiet);
 }
 
 button.secondary:hover:not(:disabled) {
-  border-color: rgba(110, 168, 254, 0.58);
-  background: rgba(110, 168, 254, 0.19);
+  border-color: color-mix(in srgb, var(--info) 60%, transparent);
+  background: color-mix(in srgb, var(--info) 19%, transparent);
 }
 
 button.danger {
-  border-color: rgba(225, 108, 108, 0.42);
-  color: #f0aaaa;
+  border-color: color-mix(in srgb, var(--danger) 44%, transparent);
+  color: var(--danger-text);
   background: var(--danger-quiet);
 }
 
 button.danger:hover:not(:disabled) {
-  border-color: rgba(225, 108, 108, 0.62);
-  background: rgba(225, 108, 108, 0.18);
+  border-color: color-mix(in srgb, var(--danger) 62%, transparent);
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
 }
 
 .error-banner {
@@ -395,15 +409,15 @@ button.danger:hover:not(:disabled) {
   gap: 4px;
   margin-bottom: 20px;
   padding: 13px 15px;
-  border: 1px solid rgba(225, 108, 108, 0.42);
+  border: 1px solid color-mix(in srgb, var(--danger) 44%, transparent);
   border-left-width: 4px;
   border-radius: var(--radius-md);
-  color: #f1b7b7;
-  background: rgba(93, 28, 28, 0.27);
+  color: var(--danger-text);
+  background: var(--error-bg);
 }
 
 .error-banner strong {
-  color: #ffd3d3;
+  color: var(--danger-strong);
   font-size: 13px;
 }
 
@@ -418,15 +432,15 @@ button.danger:hover:not(:disabled) {
   gap: 4px;
   margin-bottom: 20px;
   padding: 13px 15px;
-  border: 1px solid rgba(53, 195, 143, 0.35);
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
   border-left-width: 4px;
   border-radius: var(--radius-md);
-  color: #9bdcc4;
-  background: rgba(21, 87, 63, 0.2);
+  color: var(--good-text);
+  background: var(--notice-bg);
 }
 
 .notice-banner strong {
-  color: #c7f2df;
+  color: var(--good-strong);
   font-size: 13px;
 }
 
@@ -481,7 +495,7 @@ button.danger:hover:not(:disabled) {
   left: 0;
   height: 3px;
   content: "";
-  background: #3b4652;
+  background: var(--stat-strip);
 }
 
 .stat-card.good::before {
@@ -581,7 +595,7 @@ button.danger:hover:not(:disabled) {
   border: 1px solid var(--border);
   border-radius: 999px;
   color: var(--muted-strong);
-  background: rgba(255, 255, 255, 0.035);
+  background: var(--subtle-surface);
   font-size: 11px;
   font-weight: 750;
   line-height: 1;
@@ -606,26 +620,26 @@ button.danger:hover:not(:disabled) {
 }
 
 .pill-good {
-  border-color: rgba(53, 195, 143, 0.28);
-  color: #76ddba;
+  border-color: color-mix(in srgb, var(--accent) 30%, transparent);
+  color: var(--good-text);
   background: var(--accent-quiet);
 }
 
 .pill-bad {
-  border-color: rgba(225, 108, 108, 0.3);
-  color: #eda0a0;
+  border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+  color: var(--loss);
   background: var(--danger-quiet);
 }
 
 .pill-warn {
-  border-color: rgba(231, 180, 90, 0.28);
-  color: #eac985;
+  border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+  color: var(--warning-text);
   background: var(--warning-quiet);
 }
 
 .pill-muted {
-  color: #87929e;
-  background: rgba(135, 146, 158, 0.09);
+  color: var(--muted-subtle);
+  background: color-mix(in srgb, var(--muted-subtle) 12%, transparent);
 }
 
 .readiness-grid {
@@ -716,7 +730,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .equity-area {
-  fill: rgba(53, 195, 143, 0.09);
+  fill: var(--accent-quiet);
 }
 
 .equity-line {
@@ -735,7 +749,7 @@ button.danger:hover:not(:disabled) {
 
 .equity-point-latest {
   fill: var(--accent-strong);
-  stroke: #08110e;
+  stroke: var(--chart-point-stroke);
 }
 
 .equity-chart figcaption {
@@ -915,7 +929,7 @@ textarea {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   color: var(--text);
-  background-color: #0a0e12;
+  background-color: var(--input-bg);
   caret-color: var(--accent-strong);
   transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
 }
@@ -923,19 +937,19 @@ textarea {
 input:hover,
 select:hover,
 textarea:hover {
-  border-color: #45505c;
+  border-color: var(--input-hover-border);
 }
 
 input:focus,
 select:focus,
 textarea:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(53, 195, 143, 0.13);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 select {
   color: var(--text);
-  background-color: #0a0e12;
+  background-color: var(--input-bg);
 }
 
 textarea {
@@ -1028,7 +1042,7 @@ textarea::placeholder {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   color: var(--muted);
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--subtle-surface-soft);
   font-size: 12px;
 }
 
@@ -1119,10 +1133,10 @@ textarea::placeholder {
 
 .empty-state {
   padding: 18px;
-  border: 1px dashed #3b4652;
+  border: 1px dashed var(--empty-border);
   border-radius: var(--radius-md);
   color: var(--muted-strong);
-  background: rgba(255, 255, 255, 0.02);
+  background: var(--subtle-surface-soft);
 }
 
 .empty-state strong {
@@ -1149,8 +1163,8 @@ td .empty-state {
   overflow: auto;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  color: #b9c4cf;
-  background: #070a0d;
+  color: var(--output-text);
+  background: var(--output-bg);
   font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
   font-size: 12px;
   line-height: 1.55;
@@ -1164,18 +1178,18 @@ details {
 
 summary {
   width: fit-content;
-  color: #a8c8ff;
+  color: var(--info-text);
   cursor: pointer;
   font-size: 13px;
   font-weight: 700;
 }
 
 summary:hover {
-  color: #c6d9ff;
+  color: var(--info-text);
 }
 
 .danger-panel {
-  border-color: rgba(225, 108, 108, 0.28);
+  border-color: color-mix(in srgb, var(--danger) 30%, transparent);
 }
 
 @keyframes dialog-backdrop-enter {
@@ -1209,7 +1223,7 @@ summary:hover {
   padding: 18px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: rgba(3, 6, 9, 0.72);
+  background: var(--overlay-bg);
   animation: dialog-backdrop-enter 160ms ease-out;
 }
 
@@ -1218,13 +1232,13 @@ summary:hover {
   padding: 22px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-lg);
-  background: #12171d;
-  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.46);
+  background: var(--dialog-bg);
+  box-shadow: var(--dialog-shadow);
   animation: dialog-enter 220ms ease-out;
 }
 
 .confirm-dialog.danger {
-  border-color: rgba(225, 108, 108, 0.36);
+  border-color: color-mix(in srgb, var(--danger) 40%, transparent);
 }
 
 .confirm-dialog h2 {
@@ -1272,7 +1286,7 @@ summary:hover {
     padding: 20px 16px;
     overflow-y: auto;
     border-right: 1px solid var(--border-strong);
-    box-shadow: 24px 0 60px rgba(0, 0, 0, 0.42);
+    box-shadow: var(--sidebar-shadow);
     transform: translateX(-106%);
     visibility: hidden;
     transition: transform 180ms ease, visibility 0s linear 180ms;
@@ -1299,7 +1313,7 @@ summary:hover {
     padding: 0;
     border: 0;
     border-radius: 0;
-    background: rgba(3, 6, 9, 0.68);
+    background: var(--sidebar-backdrop);
     cursor: default;
   }
 
@@ -1469,7 +1483,7 @@ summary:hover {
 
 .report-detail {
   margin-top: 20px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  border-top: 1px solid var(--border);
   padding-top: 16px;
 }
 
@@ -1478,7 +1492,7 @@ summary:hover {
   max-width: 100%;
   margin: 12px 0 18px;
   border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  border: 1px solid var(--border);
 }
 
 .deals-scroll {
@@ -1487,11 +1501,11 @@ summary:hover {
 }
 
 .profit-positive {
-  color: #76ddba;
+  color: var(--good-text);
   font-variant-numeric: tabular-nums;
 }
 
 .profit-negative {
-  color: #eda0a0;
+  color: var(--loss);
   font-variant-numeric: tabular-nums;
 }

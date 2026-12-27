@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
+from statistics import median
 from typing import Any
 
 from ..db import rows
@@ -252,6 +253,10 @@ def candidate_event_for_bot(bot: dict, now: datetime | None = None) -> tuple[dic
     return candidates[0][0], candidates[0][1]
 
 
+def event_control_key(event: dict) -> str:
+    return hashlib.sha1(f"{event.get('source')}:{event.get('event_id')}".encode()).hexdigest()[:16]
+
+
 def build_event_control(bot: dict, now: datetime | None = None) -> dict:
     result = {
         "event_mode": "off",
@@ -275,7 +280,7 @@ def build_event_control(bot: dict, now: datetime | None = None) -> dict:
     event, eligibility = selected
     spec = classify_event(event) or {}
     windows = event_windows(event)
-    key = hashlib.sha1(f"{event.get('source')}:{event.get('event_id')}".encode()).hexdigest()[:16]
+    key = event_control_key(event)
     result.update({
         "event_mode": "armed",
         "event_key": key,
@@ -333,7 +338,126 @@ def market_snapshot(symbol: str) -> dict:
     }
 
 
-def analyze_event(event: dict, symbol: str = "XAUUSD") -> dict:
+def stored_m15_bars(symbol: str, start: datetime, end: datetime) -> tuple[str, list[dict]]:
+    canonical = canonical_symbol(symbol)
+    start_text = iso_z(start)
+    end_text = iso_z(end)
+    for source in ("yahoo", "biquote"):
+        bars = rows(
+            """
+            SELECT timestamp,open,high,low,close FROM market_bars
+            WHERE source=? AND symbol=? AND timeframe='M15' AND timestamp>=? AND timestamp<=?
+            ORDER BY timestamp ASC
+            """,
+            (source, canonical, start_text, end_text),
+        )
+        if len(bars) >= 8:
+            return source, bars
+    return "", []
+
+
+def measure_event_reaction(event: dict, symbol: str) -> dict:
+    spec = classify_event(event)
+    if not spec:
+        return {"available": False, "reason": "unsupported event type"}
+    release = event_windows(event)["release"]
+    source, bars = stored_m15_bars(symbol, release - timedelta(hours=2), release + timedelta(hours=2, minutes=15))
+    if len(bars) < 8:
+        return {"available": False, "reason": "insufficient stored M15 bars around the release"}
+    pre = [bar for bar in bars if parse_timestamp(bar["timestamp"]) < release]
+    post = [bar for bar in bars if release < parse_timestamp(bar["timestamp"]) <= release + timedelta(hours=2)]
+    if len(pre) < 2 or len(post) < 4:
+        return {"available": False, "reason": "insufficient pre/post-release bars around the release"}
+    pre_close = float(pre[-1]["close"])
+    end_close = float(post[-1]["close"])
+    high = max(float(bar["high"]) for bar in post)
+    low = min(float(bar["low"]) for bar in post)
+    if pre_close <= 0:
+        return {"available": False, "reason": "invalid pre-release close"}
+    raw_end_return_pct = (end_close - pre_close) / pre_close * 100.0
+    upside_pct = (high - pre_close) / pre_close * 100.0
+    downside_pct = (pre_close - low) / pre_close * 100.0
+    bias = usd_bias(event, spec)["bias"]
+    direction = direction_for_symbol(symbol, bias)
+    favorable_end_pct = raw_end_return_pct if direction == "buy" else -raw_end_return_pct if direction == "sell" else 0.0
+    favorable_excursion_pct = upside_pct if direction == "buy" else downside_pct if direction == "sell" else 0.0
+    adverse_excursion_pct = downside_pct if direction == "buy" else upside_pct if direction == "sell" else 0.0
+    return {
+        "available": True,
+        "source": source,
+        "event_timestamp": event.get("timestamp", ""),
+        "title": event.get("title", ""),
+        "pre_close": round(pre_close, 6),
+        "end_close": round(end_close, 6),
+        "bars": len(post),
+        "usd_bias": bias,
+        "direction": direction,
+        "end_return_pct": round(raw_end_return_pct, 4),
+        "range_pct": round((high - low) / pre_close * 100.0, 4),
+        "favorable_end_pct": round(favorable_end_pct, 4),
+        "favorable_excursion_pct": round(favorable_excursion_pct, 4),
+        "adverse_excursion_pct": round(adverse_excursion_pct, 4),
+        "direction_correct": direction in {"buy", "sell"} and favorable_end_pct > 0,
+    }
+
+
+def historical_reaction_analysis(event: dict, symbol: str, spec: dict) -> dict:
+    release = event_windows(event)["release"]
+    candidates = rows(
+        """
+        SELECT * FROM economic_events
+        WHERE currency='USD' AND lower(importance)='high' AND timestamp<? AND actual IS NOT NULL AND forecast IS NOT NULL
+        ORDER BY timestamp DESC LIMIT 40
+        """,
+        (iso_z(release),),
+    )
+    reactions = []
+    seen_timestamps = set()
+    for candidate in candidates:
+        candidate_spec = classify_event(candidate)
+        if not candidate_spec or candidate_spec["type"] != spec["type"]:
+            continue
+        if candidate.get("timestamp") in seen_timestamps:
+            continue
+        seen_timestamps.add(candidate.get("timestamp"))
+        measured = measure_event_reaction(candidate, symbol)
+        if measured.get("available") and measured.get("direction") in {"buy", "sell"}:
+            reactions.append(measured)
+        if len(reactions) >= 8:
+            break
+    if not reactions:
+        return {
+            "available": False,
+            "samples": 0,
+            "summary": "No stored historical reactions are available for this event type and symbol yet.",
+            "reactions": [],
+        }
+    hits = sum(1 for item in reactions if item["direction_correct"])
+    end_values = [float(item["favorable_end_pct"]) for item in reactions]
+    range_values = [float(item["range_pct"]) for item in reactions]
+    adverse_values = [float(item["adverse_excursion_pct"]) for item in reactions]
+    result = {
+        "available": True,
+        "samples": len(reactions),
+        "direction_hits": hits,
+        "hit_rate": round(hits / len(reactions) * 100.0, 1),
+        "median_favorable_end_pct": round(median(end_values), 4),
+        "average_favorable_end_pct": round(sum(end_values) / len(end_values), 4),
+        "median_range_pct": round(median(range_values), 4),
+        "max_range_pct": round(max(range_values), 4),
+        "median_adverse_excursion_pct": round(median(adverse_values), 4),
+        "reactions": reactions[:5],
+    }
+    result["summary"] = (
+        f"Stored reaction evidence for {len(reactions)} prior {spec['label']} release(s) on {canonical_symbol(symbol)}: "
+        f"direction mapped correctly in {hits}/{len(reactions)} ({result['hit_rate']}%), median two-hour favorable return "
+        f"{result['median_favorable_end_pct']:+.3f}%, median two-hour range {result['median_range_pct']:.3f}%, "
+        f"median adverse excursion {result['median_adverse_excursion_pct']:.3f}%."
+    )
+    return result
+
+
+def analyze_event(event: dict, symbol: str = "XAUUSD", include_history: bool = True) -> dict:
     spec = classify_event(event)
     if not spec:
         raise ValueError("event is not a supported high-impact USD volatile event")
@@ -346,9 +470,16 @@ def analyze_event(event: dict, symbol: str = "XAUUSD") -> dict:
     forecast = numeric(event.get("forecast"))
     previous = numeric(event.get("previous"))
     surprise = bias.get("surprise")
+    history = (
+        historical_reaction_analysis(event, symbol, spec)
+        if include_history
+        else {"available": False, "samples": 0, "summary": "Historical reaction evidence is omitted from list responses.", "reactions": []}
+    )
     confidence = 0.35
     if bias["bias"] != "neutral" and surprise is not None:
         confidence = min(0.78, 0.56 + min(0.20, abs(float(surprise)) / max(float(spec["threshold"]), 0.0001) * 0.04))
+    if history.get("available") and int(history.get("samples") or 0) >= 3 and float(history.get("hit_rate") or 0.0) < 50.0:
+        confidence = min(confidence, 0.45)
     if phase in {"upcoming", "pre-release-blackout"} and actual is None:
         positive_effect = "weakens" if spec.get("inverse") else "supports"
         negative_effect = "supports" if spec.get("inverse") else "weakens"
@@ -369,10 +500,15 @@ def analyze_event(event: dict, symbol: str = "XAUUSD") -> dict:
         "The first tradable signal is delayed until after the release and still requires the EA's normal closed-bar setup, so this is a confirmation mode rather than a spike-chasing mode.",
         "Public calendar data can lag or be revised. If actual/forecast values are missing or the surprise is small, the gate remains neutral.",
     ]
+    if history.get("available") and int(history.get("samples") or 0) < 3:
+        warnings.append("Historical reaction evidence has fewer than three usable samples; treat it as context, not statistical proof.")
+    if not history.get("available"):
+        warnings.append("Historical reaction evidence is unavailable or too thin for this event type/symbol, so approval relies mainly on scenario logic and current market context.")
     explanation = " ".join([
         f"{spec['label']} is classified as a high-impact USD event at {iso_z(windows['release'])}.",
         scenario_text,
         snapshot.get("summary", ""),
+        history.get("summary", "") if history.get("available") else "",
     ]).strip()
     return {
         "event_type": spec["type"],
@@ -392,6 +528,7 @@ def analyze_event(event: dict, symbol: str = "XAUUSD") -> dict:
         "confidence": round(confidence, 2),
         "tradable": phase == "post-release-window" and direction in {"buy", "sell"},
         "market_snapshot": snapshot,
+        "historical_reactions": history,
         "explanation": explanation,
         "warnings": warnings,
     }
@@ -401,7 +538,7 @@ def public_event(event: dict) -> dict:
     spec = classify_event(event)
     if not spec:
         return {}
-    analysis = analyze_event(event, "XAUUSD")
+    analysis = analyze_event(event, "XAUUSD", include_history=False)
     return {
         "source": event.get("source", ""),
         "event_id": event.get("event_id", ""),
@@ -437,3 +574,141 @@ def list_volatile_events(days_back: int = 7, days_forward: int = 45) -> list[dic
         (start, end),
     )
     return [item for item in (public_event(event) for event in events) if item]
+
+
+MT5_DEAL_TIME_FORMAT = "%Y.%m.%d %H:%M:%S"
+EVENT_TRADE_TAG = "|EV"
+
+
+def parse_mt5_time(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.strptime(text, MT5_DEAL_TIME_FORMAT).replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def compute_event_outcomes() -> dict:
+    """Attribute real closed/open trades to approved volatile events.
+
+    Primary attribution: the EA tags event-window entries with "|EV" in the
+    order comment, which survives into the deal history. Secondary inference:
+    entries inside the event's active window on a USD-sensitive symbol.
+    Deal timestamps are terminal server time, so window inference is
+    approximate; tagged attribution is exact regardless of server offset.
+    """
+    from .trade_analytics import trades_overview
+
+    overview = trades_overview()
+    approvals = rows(
+        """
+        SELECT * FROM volatile_event_approvals
+        WHERE approved=1 AND revoked_at IS NULL
+        ORDER BY event_timestamp DESC
+        """
+    )
+    result = {
+        "available": bool(overview.get("available")),
+        "events": [],
+        "totals": {"events_with_trades": 0, "tagged_trades": 0, "net_profit": 0.0, "wins": 0, "losses": 0},
+        "note": "",
+    }
+    if not overview.get("available"):
+        result["note"] = "No trades report yet. Outcomes appear once the EA reports account history from a running terminal."
+        return result
+    if not approvals:
+        result["note"] = "No approved events yet. Approve an event in the Event Trading tab to begin measuring event outcomes."
+        return result
+
+    trips = overview.get("round_trips", [])
+    for trip in trips:
+        trip["_open_dt"] = parse_mt5_time(trip.get("open_time", ""))
+        trip["_comment"] = str(trip.get("comment") or "")
+
+    events_out = []
+    for approval in approvals:
+        event = {
+            "source": approval.get("event_source", ""),
+            "event_id": approval.get("event_id", ""),
+            "timestamp": approval.get("event_timestamp", ""),
+            "title": approval.get("event_title", ""),
+        }
+        spec = classify_event(event) or {}
+        windows = event_windows(event)
+        symbol = canonical_symbol(approval.get("symbol", ""))
+        tagged = []
+        inferred = []
+        exact_tag = EVENT_TRADE_TAG + event_control_key(event)[:6]
+        for trip in trips:
+            trip_symbol = canonical_symbol(trip.get("symbol", ""))
+            symbol_match = not symbol or trip_symbol == symbol
+            exact_match = exact_tag in trip["_comment"]
+            if exact_match and symbol_match:
+                tagged.append(trip)
+                continue
+            if trip["_open_dt"] is None:
+                continue
+            in_window = windows["active_start"] <= trip["_open_dt"] <= windows["end"]
+            near_window = windows["pre_start"] - timedelta(hours=3) <= trip["_open_dt"] <= windows["end"] + timedelta(hours=3)
+            legacy_match = EVENT_TRADE_TAG in trip["_comment"] and near_window
+            if symbol_match and legacy_match:
+                tagged.append(trip)
+            elif in_window and symbol_match and usd_sensitive_symbol(trip.get("symbol", "")):
+                inferred.append(trip)
+
+        def summarize(group):
+            closed = [t for t in group if t.get("closed")]
+            net = sum(float(t.get("profit") or 0) for t in group)
+            return {
+                "trades": len(group),
+                "closed": len(closed),
+                "net_profit": round(net, 2),
+                "wins": len([t for t in closed if float(t.get("profit") or 0) > 0]),
+                "losses": len([t for t in closed if float(t.get("profit") or 0) < 0]),
+                "entries": [
+                    {
+                        "position_id": t["position_id"],
+                        "symbol": t.get("symbol", ""),
+                        "direction": t.get("direction", ""),
+                        "volume": t.get("volume"),
+                        "open_time": t.get("open_time", ""),
+                        "close_time": t.get("close_time", ""),
+                        "profit": t.get("profit"),
+                        "closed": bool(t.get("closed")),
+                    }
+                    for t in sorted(group, key=lambda item: item.get("open_time", ""))
+                ],
+            }
+
+        tagged_summary = summarize(tagged)
+        inferred_summary = summarize(inferred)
+        net = tagged_summary["net_profit"] + inferred_summary["net_profit"]
+        events_out.append({
+            "event_source": approval.get("event_source", ""),
+            "event_id": approval.get("event_id", ""),
+            "event_title": approval.get("event_title", ""),
+            "event_type": spec.get("type", ""),
+            "event_label": spec.get("label", approval.get("event_title", "")),
+            "event_timestamp": approval.get("event_timestamp", ""),
+            "symbol": symbol,
+            "risk_percent": approval.get("risk_percent"),
+            "approved_at": approval.get("approved_at", ""),
+            "tagged": tagged_summary,
+            "window_inferred": inferred_summary,
+            "net_profit": round(net, 2),
+        })
+        total_trades = tagged_summary["trades"] + inferred_summary["trades"]
+        if total_trades:
+            result["totals"]["events_with_trades"] += 1
+            result["totals"]["tagged_trades"] += tagged_summary["trades"]
+            result["totals"]["net_profit"] = round(result["totals"]["net_profit"] + net, 2)
+            result["totals"]["wins"] += tagged_summary["wins"] + inferred_summary["wins"]
+            result["totals"]["losses"] += tagged_summary["losses"] + inferred_summary["losses"]
+
+    events_out.sort(key=lambda item: item["event_timestamp"], reverse=True)
+    result["events"] = events_out
+    if not result["totals"]["events_with_trades"]:
+        result["note"] = "Approved events exist, but no attributed trades yet. Event-window entries are tagged with |EV by the current EA build; untagged trades are inferred by time window (approximate, terminal server time)."
+    return result

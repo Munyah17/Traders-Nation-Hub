@@ -1,36 +1,92 @@
 :root {
-  color-scheme: dark;
+  color-scheme: light dark;
   font-family: "Inter Variable", Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #e7ebef;
-  background: #090c0f;
+  color: light-dark(#22313a, #e7ebef);
+  background: light-dark(#f4f7f5, #090c0f);
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --bg: #090c0f;
-  --surface: #101418;
-  --surface-raised: #151a20;
-  --surface-subtle: #0d1115;
-  --border: #252c34;
-  --border-strong: #35404b;
-  --text: #e7ebef;
-  --text-strong: #f7f9fa;
-  --muted: #98a3ad;
-  --muted-strong: #b3bdc7;
-  --muted-subtle: #7f8b97;
-  --accent: #35c38f;
-  --accent-strong: #62d9ad;
-  --accent-quiet: rgba(53, 195, 143, 0.12);
-  --info: #6ea8fe;
-  --info-quiet: rgba(110, 168, 254, 0.13);
-  --warning: #e7b45a;
-  --warning-quiet: rgba(231, 180, 90, 0.13);
-  --danger: #e16c6c;
-  --danger-quiet: rgba(225, 108, 108, 0.13);
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --bg: light-dark(#f4f7f5, #090c0f);
+  --surface: light-dark(#ffffff, #101418);
+  --surface-raised: light-dark(#f8faf9, #151a20);
+  --surface-subtle: light-dark(#eef2f0, #0d1115);
+  --border: light-dark(#d4ddd8, #252c34);
+  --border-strong: light-dark(#73877e, #35404b);
+  --text: light-dark(#22313a, #e7ebef);
+  --text-strong: light-dark(#10191f, #f7f9fa);
+  --muted: light-dark(#5b6c74, #98a3ad);
+  --muted-strong: light-dark(#40545e, #b3bdc7);
+  --muted-subtle: light-dark(#5f7079, #7f8b97);
+  --accent: light-dark(#0d7a4f, #35c38f);
+  --accent-strong: light-dark(#095c3c, #62d9ad);
+  --accent-contrast: light-dark(#ffffff, #06110d);
+  --accent-quiet: light-dark(rgba(13, 122, 79, 0.12), rgba(53, 195, 143, 0.12));
+  --info: light-dark(#285fc4, #6ea8fe);
+  --info-text: light-dark(#285fc4, #a8c8ff);
+  --info-quiet: light-dark(rgba(40, 95, 196, 0.11), rgba(110, 168, 254, 0.13));
+  --warning: light-dark(#75500c, #e7b45a);
+  --warning-text: light-dark(#75500c, #eac985);
+  --warning-quiet: light-dark(rgba(117, 80, 12, 0.11), rgba(231, 180, 90, 0.13));
+  --danger: light-dark(#b42323, #e16c6c);
+  --danger-text: light-dark(#b42323, #f0aaaa);
+  --danger-strong: light-dark(#8f1d1d, #ffd3d3);
+  --danger-quiet: light-dark(rgba(180, 35, 35, 0.1), rgba(225, 108, 108, 0.13));
+  --good-text: light-dark(#0d7a4f, #76ddba);
+  --good-strong: light-dark(#095c3c, #c7f2df);
+  --profit: light-dark(#0d7a4f, #76ddba);
+  --loss: light-dark(#b42323, #eda0a0);
+  --error-bg: light-dark(rgba(180, 35, 35, 0.075), rgba(93, 28, 28, 0.27));
+  --notice-bg: light-dark(rgba(13, 122, 79, 0.075), rgba(21, 87, 63, 0.2));
+  --scrollbar-thumb: light-dark(#8a9a93, #3b4652);
+  --scrollbar-thumb-hover: light-dark(#72857d, #4c5967);
+  --sidebar-bg: light-dark(#fbfdfc, #0c1014);
+  --subtle-surface: light-dark(rgba(16, 24, 32, 0.055), rgba(255, 255, 255, 0.035));
+  --subtle-surface-soft: light-dark(rgba(16, 24, 32, 0.035), rgba(255, 255, 255, 0.025));
+  --control-hover-border: light-dark(#688077, #4a5663);
+  --control-hover-bg: light-dark(#e8efeb, #1b2229);
+  --control-active-bg: light-dark(#dfe8e3, #202832);
+  --input-bg: light-dark(#ffffff, #0a0e12);
+  --input-hover-border: light-dark(#688077, #45505c);
+  --focus-ring: light-dark(rgba(13, 122, 79, 0.18), rgba(53, 195, 143, 0.13));
+  --empty-border: light-dark(#9fb0a8, #3b4652);
+  --output-bg: light-dark(#f5f7f6, #070a0d);
+  --output-text: light-dark(#40545e, #b9c4cf);
+  --overlay-bg: light-dark(rgba(38, 50, 57, 0.34), rgba(3, 6, 9, 0.72));
+  --sidebar-backdrop: light-dark(rgba(38, 50, 57, 0.28), rgba(3, 6, 9, 0.68));
+  --dialog-bg: light-dark(#ffffff, #12171d);
+  --chart-point-stroke: light-dark(#ffffff, #08110e);
+  --selected-row: light-dark(rgba(40, 95, 196, 0.1), rgba(120, 160, 255, 0.1));
+  --ambient-accent: light-dark(rgba(13, 122, 79, 0.08), rgba(53, 195, 143, 0.035));
+  --stat-strip: light-dark(#c6d2cc, #3b4652);
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.09);
+  --dialog-shadow: 0 24px 70px rgba(15, 23, 42, 0.2);
+  --sidebar-shadow: 24px 0 60px rgba(15, 23, 42, 0.18);
   --radius-sm: 6px;
   --radius-md: 9px;
   --radius-lg: 12px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+    --dialog-shadow: 0 24px 70px rgba(0, 0, 0, 0.46);
+    --sidebar-shadow: 24px 0 60px rgba(0, 0, 0, 0.42);
+  }
+}
+
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.09);
+  --dialog-shadow: 0 24px 70px rgba(15, 23, 42, 0.2);
+  --sidebar-shadow: 24px 0 60px rgba(15, 23, 42, 0.18);
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.24);
+  --dialog-shadow: 0 24px 70px rgba(0, 0, 0, 0.46);
+  --sidebar-shadow: 24px 0 60px rgba(0, 0, 0, 0.42);
 }
 
 * {
@@ -54,7 +110,7 @@ body {
   min-height: 100vh;
   overflow-x: hidden;
   background:
-    linear-gradient(180deg, rgba(53, 195, 143, 0.035), transparent 360px),
+    linear-gradient(180deg, var(--ambient-accent), transparent 360px),
     var(--bg);
   -webkit-tap-highlight-color: transparent;
 }
@@ -82,7 +138,7 @@ button:disabled {
 }
 
 ::selection {
-  color: #06110d;
+  color: var(--accent-contrast);
   background: var(--accent-strong);
 }
 

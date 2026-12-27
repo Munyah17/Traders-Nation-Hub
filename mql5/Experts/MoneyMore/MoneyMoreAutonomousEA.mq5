@@ -991,7 +991,10 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
    PrintFormat("[ENTRY] %s %s lots %.2f | %s | risk %.2f | ATRx %.2f | regime x%.2f",
                g_symbols[index], type == ORDER_TYPE_BUY ? "BUY" : "SELL", lots, signal.reason,
                budget, snapshot.atr_ratio, control.risk_multiplier * signal.regime_multiplier);
-   bool opened = g_traders[index].Market(type, lots, stop, target, InpOrderComment);
+   string order_comment = InpOrderComment;
+   if(EventPhase(control) == 2)
+      order_comment = InpOrderComment + "|EV" + StringSubstr(control.event_key, 0, 6);
+   bool opened = g_traders[index].Market(type, lots, stop, target, order_comment);
    if(!opened)
       g_next_entry_allowed[index] = TimeCurrent() + MathMax(1, InpEntryCooldownMinutes) * 60;
    return opened;

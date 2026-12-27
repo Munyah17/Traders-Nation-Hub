@@ -11,7 +11,7 @@ PRE_RELEASE_MINUTES = 20
 POST_RELEASE_DELAY_MINUTES = 2
 POST_RELEASE_WINDOW_MINUTES = 35
 CONFIG_LOOKAHEAD_DAYS = 60
-MAX_EVENT_RISK_PERCENT = 0.50
+MAX_EVENT_RISK_PERCENT = 2.0
 
 EVENT_SPECS = [
     {"type": "nfp", "label": "Non-Farm Payrolls", "threshold": 30.0, "inverse": False, "priority": 100},
@@ -77,6 +77,16 @@ def classify_event(event: dict) -> dict | None:
         event_type = "unemployment"
     if not event_type:
         return None
+    if event_type == "fomc" and "press conference" in title:
+        return None
+    if event_type == "gdp" and "gdp sales" in title:
+        return None
+    if event_type in {"cpi", "ppi"}:
+        # Some calendars publish CPI/PPI as an index level beside the percentage
+        # rates. Index-level surprises are not comparable to percentage thresholds.
+        magnitude_values = [numeric(event.get(field)) for field in ("actual", "forecast", "previous")]
+        if any(value is not None and abs(value) > 50 for value in magnitude_values):
+            return None
     spec = next((item for item in EVENT_SPECS if item["type"] == event_type), None)
     if not spec:
         return None
@@ -212,7 +222,7 @@ def eligible_event_for_bot(bot: dict, event: dict) -> dict | None:
     approved_canonical = canonical_symbol((approval or {}).get("symbol", ""))
     approved_symbols = [symbol for symbol in affected if canonical_symbol(symbol) == approved_canonical]
     eligible_symbols = approved_symbols if approval and approved_symbols else affected
-    risk_percent = float((approval or {}).get("risk_percent") or bot.get("volatile_event_risk_percent") or 0.25)
+    risk_percent = float((approval or {}).get("risk_percent") or bot.get("volatile_event_risk_percent") or 2.0)
     max_spread = int((approval or {}).get("max_spread_points") or bot.get("volatile_event_max_spread_points") or 250)
     max_positions = int((approval or {}).get("max_positions") or bot.get("volatile_event_max_positions") or 1)
     return {
@@ -220,10 +230,26 @@ def eligible_event_for_bot(bot: dict, event: dict) -> dict | None:
         "approval": approval,
         "affected_symbols": affected,
         "eligible_symbols": eligible_symbols,
-        "risk_percent": min(MAX_EVENT_RISK_PERCENT, float(bot.get("max_risk_percent") or MAX_EVENT_RISK_PERCENT), risk_percent),
+        "risk_percent": min(MAX_EVENT_RISK_PERCENT, risk_percent),
         "max_spread_points": min(int(bot.get("max_spread_points") or 350), max_spread),
         "max_positions": max(1, min(int(bot.get("max_positions") or 1), max_positions, 1)),
     }
+
+
+def event_variant_rank(event: dict) -> int:
+    """Prefer the most decision-useful variant when several rows describe one release."""
+    title = normalized_title(event.get("title", ""))
+    if "m/m" in title or "mom" in title or "q/q" in title or "qoq" in title:
+        return 4
+    if title in {"nonfarm payrolls", "us nonfarm payrolls", "non farm payrolls", "unemployment rate", "fed interest rate decision"}:
+        return 4
+    if title.startswith("retail sales"):
+        return 3
+    if "core" in title:
+        return 2
+    if "y/y" in title or "yoy" in title:
+        return 1
+    return 0
 
 
 def candidate_event_for_bot(bot: dict, now: datetime | None = None) -> tuple[dict, dict] | None:
@@ -246,10 +272,10 @@ def candidate_event_for_bot(bot: dict, now: datetime | None = None) -> tuple[dic
         if now > event_windows(event)["end"]:
             continue
         spec = classify_event(event) or {}
-        candidates.append((event, eligibility, int(spec.get("priority", 0))))
+        candidates.append((event, eligibility, int(spec.get("priority", 0)), event_variant_rank(event)))
     if not candidates:
         return None
-    candidates.sort(key=lambda item: (event_windows(item[0])["release"], -item[2]))
+    candidates.sort(key=lambda item: (event_windows(item[0])["release"], -item[2], -item[3]))
     return candidates[0][0], candidates[0][1]
 
 
@@ -380,8 +406,8 @@ def measure_event_reaction(event: dict, symbol: str) -> dict:
     bias = usd_bias(event, spec)["bias"]
     direction = direction_for_symbol(symbol, bias)
     favorable_end_pct = raw_end_return_pct if direction == "buy" else -raw_end_return_pct if direction == "sell" else 0.0
-    favorable_excursion_pct = upside_pct if direction == "buy" else downside_pct if direction == "sell" else 0.0
-    adverse_excursion_pct = downside_pct if direction == "buy" else upside_pct if direction == "sell" else 0.0
+    favorable_excursion_pct = max(0.0, upside_pct) if direction == "buy" else max(0.0, downside_pct) if direction == "sell" else 0.0
+    adverse_excursion_pct = min(0.0, -downside_pct) if direction == "buy" else min(0.0, -upside_pct) if direction == "sell" else 0.0
     return {
         "available": True,
         "source": source,

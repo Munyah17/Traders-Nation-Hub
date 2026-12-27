@@ -23,7 +23,7 @@ class ApprovalIn(BaseModel):
     event_source: str
     event_id: str
     symbol: str = "XAUUSD"
-    risk_percent: float = Field(default=0.25, gt=0, le=0.5)
+    risk_percent: float = Field(default=2.0, gt=0, le=2.0)
     max_spread_points: int = Field(default=250, ge=1, le=1000)
     max_positions: int = Field(default=1, ge=1, le=1)
 

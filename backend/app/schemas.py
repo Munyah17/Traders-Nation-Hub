@@ -49,7 +49,7 @@ class BotIn(BaseModel):
     max_spread_points: int = 350
     max_position_hold_hours: int = 4320
     volatile_events_enabled: bool = False
-    volatile_event_risk_percent: float = 0.25
+    volatile_event_risk_percent: float = 2.0
     volatile_event_max_spread_points: int = 250
     volatile_event_max_positions: int = 1
     magic: int | None = None

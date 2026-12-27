@@ -85,6 +85,8 @@ input bool              InpWriteStatusFile     = true;           // Write dashbo
 input int               InpTimerSeconds        = 5;              // Control/evaluation timer seconds
 input int               InpStatusSeconds       = 15;             // Minimum seconds between status writes
 input string            InpTradesFile          = "MoneyMore_trades.json";  // Trades report file in MQL5\Files
+input bool              InpWriteExecutionTelemetry = true;         // Write execution telemetry CSV
+input string            InpExecutionFile       = "MoneyMore_execution.csv"; // Execution telemetry file in MQL5\Files
 input int               InpTradesHistoryDays   = 90;             // Days of deal history to report
 input int               InpMaxDealsReported    = 300;            // Maximum deals in trades report
 
@@ -198,6 +200,11 @@ int           g_adx[MM_MAX_SYMBOLS];
 int           g_rsi[MM_MAX_SYMBOLS];
 int           g_bands[MM_MAX_SYMBOLS];
 datetime      g_next_entry_allowed[MM_MAX_SYMBOLS];
+string        g_gate_reason[MM_MAX_SYMBOLS];
+string        g_gate_setup[MM_MAX_SYMBOLS];
+double        g_gate_spread_points[MM_MAX_SYMBOLS];
+double        g_gate_atr_ratio[MM_MAX_SYMBOLS];
+datetime      g_gate_updated[MM_MAX_SYMBOLS];
 int           g_symbol_count = 0;
 string        g_symbols_key = "";
 ENUM_TIMEFRAMES g_active_timeframe = PERIOD_M15;
@@ -257,6 +264,33 @@ void ResetSlot(const int index)
    g_rsi[index]      = INVALID_HANDLE;
    g_bands[index]    = INVALID_HANDLE;
    g_next_entry_allowed[index] = 0;
+   g_gate_reason[index] = "not configured";
+   g_gate_setup[index] = "";
+   g_gate_spread_points[index] = -1.0;
+   g_gate_atr_ratio[index] = 0.0;
+   g_gate_updated[index] = 0;
+  }
+
+//+------------------------------------------------------------------+
+void SetGateStatus(const int index, const string reason, const string setup = "")
+  {
+   if(index < 0 || index >= MM_MAX_SYMBOLS)
+      return;
+   g_gate_reason[index] = reason;
+   g_gate_setup[index] = setup;
+   g_gate_updated[index] = TimeCurrent();
+  }
+
+//+------------------------------------------------------------------+
+void UpdateGateMetrics(const int index, const MMSnapshot &snapshot)
+  {
+   if(index < 0 || index >= MM_MAX_SYMBOLS)
+      return;
+   g_gate_atr_ratio[index] = snapshot.atr_ratio;
+   MqlTick tick;
+   double point = SymbolInfoDouble(g_symbols[index], SYMBOL_POINT);
+   if(point > 0.0 && SymbolInfoTick(g_symbols[index], tick))
+      g_gate_spread_points[index] = (tick.ask - tick.bid) / point;
   }
 
 //+------------------------------------------------------------------+
@@ -926,6 +960,121 @@ bool CandlestickConfirms(const MMSnapshot &snapshot, const MMSignal &signal)
   }
 
 //+------------------------------------------------------------------+
+string CsvEscape(const string value)
+  {
+   string result = value;
+   StringReplace(result, "\"", "\"\"");
+   if(StringFind(result, ",") >= 0 || StringFind(result, "\n") >= 0 || StringFind(result, "\"") >= 0)
+      return "\"" + result + "\"";
+   return result;
+  }
+
+//+------------------------------------------------------------------+
+string CsvCell(const string value)
+  {
+   return "," + CsvEscape(value);
+  }
+
+//+------------------------------------------------------------------+
+void AppendExecutionRow(const string row_type, const string event, const string symbol,
+                        const string order, const string deal, const string position_id,
+                        const string order_type, const string volume, const string intended_price,
+                        const string executed_price, const string slippage_points, const string spread_points,
+                        const string stop, const string tp, const string retcode,
+                        const string retcode_description, const string comment, const string extra)
+  {
+   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+      return;
+   int handle = FileOpen(InpExecutionFile, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+   if(handle == INVALID_HANDLE)
+      return;
+   FileSeek(handle, 0, SEEK_END);
+   if(FileTell(handle) == 0)
+      FileWriteString(handle, "time,row_type,event,symbol,magic,order,deal,position_id,order_type,volume,intended_price,executed_price,slippage_points,spread_points,stop,tp,retcode,retcode_description,comment,extra\n");
+   string line = TimeToString(TimeCurrent(), TIME_DATE | TIME_SECONDS)
+                 + CsvCell(row_type) + CsvCell(event) + CsvCell(symbol) + CsvCell(IntegerToString((long)InpMagic))
+                 + CsvCell(order) + CsvCell(deal) + CsvCell(position_id) + CsvCell(order_type) + CsvCell(volume)
+                 + CsvCell(intended_price) + CsvCell(executed_price) + CsvCell(slippage_points) + CsvCell(spread_points)
+                 + CsvCell(stop) + CsvCell(tp) + CsvCell(retcode) + CsvCell(retcode_description)
+                 + CsvCell(comment) + CsvCell(extra);
+   FileWriteString(handle, line + "\n");
+   FileClose(handle);
+  }
+
+//+------------------------------------------------------------------+
+string TransactionSideName(const MqlTradeTransaction &trans)
+  {
+   if(trans.deal_type == DEAL_TYPE_BUY)
+      return "deal_buy";
+   if(trans.deal_type == DEAL_TYPE_SELL)
+      return "deal_sell";
+   if(trans.order_type == ORDER_TYPE_BUY)
+      return "buy";
+   if(trans.order_type == ORDER_TYPE_SELL)
+      return "sell";
+   return "";
+  }
+
+//+------------------------------------------------------------------+
+bool IsOurTransaction(const MqlTradeTransaction &trans)
+  {
+   if(trans.deal > 0 && HistoryDealSelect(trans.deal) && (ulong)HistoryDealGetInteger(trans.deal, DEAL_MAGIC) == InpMagic)
+      return true;
+   if(trans.order > 0 && HistoryOrderSelect(trans.order) && (ulong)HistoryOrderGetInteger(trans.order, ORDER_MAGIC) == InpMagic)
+      return true;
+   if(trans.position > 0 && PositionSelectByTicket(trans.position) && (ulong)PositionGetInteger(POSITION_MAGIC) == InpMagic)
+      return true;
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+void WriteExecutionAttempt(const int index, const ENUM_ORDER_TYPE type, const double lots,
+                           const double intended_price, const double stop, const double target,
+                           const bool opened, const string setup_reason, const string order_comment,
+                           const MMControl &control)
+  {
+   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+      return;
+   string symbol = g_symbols[index];
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   MqlTick tick;
+   bool have_tick = SymbolInfoTick(symbol, tick);
+   double spread_points = have_tick && point > 0.0 ? (tick.ask - tick.bid) / point : 0.0;
+   double executed = g_traders[index].LastPrice();
+   double slippage_points = 0.0;
+   bool has_slippage = executed > 0.0 && intended_price > 0.0 && point > 0.0;
+   if(has_slippage)
+      slippage_points = type == ORDER_TYPE_BUY ? (executed - intended_price) / point
+                                               : (intended_price - executed) / point;
+   uint retcode = g_traders[index].LastRetcode();
+   string retcode_description = g_traders[index].LastRetcodeDescription();
+   if(retcode == 0 && retcode_description == "" && !opened)
+      retcode_description = "local validation rejected before order submission";
+   string extra = "opened=" + (opened ? "true" : "false")
+                  + ";mode=" + EffectiveStrategyMode(control)
+                  + ";event_phase=" + IntegerToString(EventPhase(control))
+                  + ";control_version=" + IntegerToString((long)control.control_version)
+                  + ";timeframe=" + EnumToString(g_active_timeframe);
+   AppendExecutionRow("attempt", setup_reason, symbol,
+                      g_traders[index].LastOrder() > 0 ? IntegerToString((long)g_traders[index].LastOrder()) : "",
+                      g_traders[index].LastDeal() > 0 ? IntegerToString((long)g_traders[index].LastDeal()) : "",
+                      "",
+                      type == ORDER_TYPE_BUY ? "buy" : "sell",
+                      DoubleToString(lots, 2),
+                      intended_price > 0.0 ? DoubleToString(intended_price, 8) : "",
+                      executed > 0.0 ? DoubleToString(executed, 8) : "",
+                      has_slippage ? DoubleToString(slippage_points, 2) : "",
+                      have_tick ? DoubleToString(spread_points, 2) : "",
+                      stop > 0.0 ? DoubleToString(stop, 8) : "",
+                      target > 0.0 ? DoubleToString(target, 8) : "",
+                      retcode > 0 ? IntegerToString((int)retcode) : "",
+                      retcode_description,
+                      order_comment,
+                      extra);
+  }
+
+//+------------------------------------------------------------------+
+//+------------------------------------------------------------------+
 bool BiasAllows(const MMControl &control, const int direction)
   {
    if(control.ai_bias == "blocked")
@@ -941,17 +1090,22 @@ bool BiasAllows(const MMControl &control, const int direction)
 bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signal, const MMControl &control)
   {
    if(signal.direction == MM_SIGNAL_NONE || signal.regime_multiplier <= 0.0)
+     {
+      SetGateStatus(index, signal.reason, signal.reason);
       return false;
+     }
    if(!BiasAllows(control, signal.direction))
      {
       PrintFormat("[SKIP] %s AI bias %s blocks %s", g_symbols[index], control.ai_bias,
                   signal.direction == MM_SIGNAL_BUY ? "buy" : "sell");
+      SetGateStatus(index, "AI/model bias blocks direction", signal.reason);
       return false;
      }
    int event_phase = EventPhase(control);
    if(event_phase == 1)
      {
       PrintFormat("[SKIP] %s volatile-event pre-release blackout", g_symbols[index]);
+      SetGateStatus(index, "volatile-event pre-release blackout", signal.reason);
       return false;
      }
    if(event_phase == 2)
@@ -960,45 +1114,65 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       if(!EventSymbolAllowed(control, g_symbols[index]))
         {
          PrintFormat("[SKIP] %s is outside the approved volatile-event symbol list", g_symbols[index]);
+         SetGateStatus(index, "symbol outside approved event list", signal.reason);
          return false;
         }
       if(event_direction == MM_SIGNAL_NONE || signal.direction != event_direction)
         {
          PrintFormat("[SKIP] %s volatile-event gate blocks %s; USD bias %s requires direction %d",
                      g_symbols[index], signal.direction == MM_SIGNAL_BUY ? "buy" : "sell", control.event_usd_bias, event_direction);
+         SetGateStatus(index, "event direction gate blocks setup", signal.reason);
          return false;
         }
      }
    if(g_traders[index].Count() > 0 || TotalPositions() >= EffectiveMaxPositions(control))
+     {
+      SetGateStatus(index, "position already open or maximum positions reached", signal.reason);
       return false;
+     }
    if(TimeCurrent() < g_next_entry_allowed[index])
+     {
+      SetGateStatus(index, "entry cooldown active", signal.reason);
       return false;
+     }
    if(!SpreadAcceptable(g_symbols[index], snapshot.atr, control))
+     {
+      SetGateStatus(index, "spread/ATR cost gate rejected", signal.reason);
       return false;
+     }
    if(!CandlestickConfirms(snapshot, signal))
      {
       PrintFormat("[SKIP] %s candlestick confirmation rejected %s", g_symbols[index], signal.reason);
+      SetGateStatus(index, "candlestick confirmation rejected", signal.reason);
       return false;
      }
    if(InpUseSessionFilter && !SkInWindow(SkMinuteOfDay(g_clock.UtcNow()), InpSessionStartUtc * 60, InpSessionEndUtc * 60))
+     {
+      SetGateStatus(index, "outside configured session window", signal.reason);
       return false;
+     }
 
    int left = SkMinutesToSessionEnd(g_symbols[index], TimeCurrent());
    if(left < 0)
      {
       PrintFormat("[SKIP] %s market is closed", g_symbols[index]);
       g_next_entry_allowed[index] = TimeCurrent() + InpEntryCooldownMinutes * 60;
+      SetGateStatus(index, "market closed", signal.reason);
       return false;
      }
    if(InpNoEntryBeforeEnd >= 0 && left <= InpNoEntryBeforeEnd)
      {
       PrintFormat("[SKIP] %s too close to session end", g_symbols[index]);
+      SetGateStatus(index, "too close to session end", signal.reason);
       return false;
      }
 
    MqlTick tick;
    if(!SymbolInfoTick(g_symbols[index], tick))
+     {
+      SetGateStatus(index, "current tick unavailable", signal.reason);
       return false;
+     }
    ENUM_ORDER_TYPE type = signal.direction == MM_SIGNAL_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double entry = type == ORDER_TYPE_BUY ? tick.ask : tick.bid;
    bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
@@ -1013,11 +1187,15 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       //--- transaction costs dominate the expectancy before the market even moves
       double spread = tick.ask - tick.bid;
       if(stopDistance <= 0.0)
+        {
+         SetGateStatus(index, "invalid micro-scalp stop distance", signal.reason);
          return false;
+        }
       if(InpMicroScalpSpreadMaxFrac > 0.0 && spread > stopDistance * InpMicroScalpSpreadMaxFrac)
         {
          PrintFormat("[SKIP] %s micro-scalp spread %.5f exceeds %.0f%% of stop distance %.5f",
                      g_symbols[index], spread, InpMicroScalpSpreadMaxFrac * 100.0, stopDistance);
+         SetGateStatus(index, "micro-scalp spread consumes too much of stop", signal.reason);
          return false;
         }
       if(type == ORDER_TYPE_BUY)
@@ -1037,10 +1215,14 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       double structuralDistance = type == ORDER_TYPE_BUY ? entry - stop : stop - entry;
       double point = SymbolInfoDouble(g_symbols[index], SYMBOL_POINT);
       if(structuralDistance <= 2.0 * point)
+        {
+         SetGateStatus(index, "structure stop too close to entry", signal.reason);
          return false;
+        }
       if(InpMaxStructureStopAtr > 0.0 && structuralDistance > snapshot.atr * InpMaxStructureStopAtr)
         {
          PrintFormat("[SKIP] %s structure stop %.5f exceeds %.2f ATR", g_symbols[index], structuralDistance, InpMaxStructureStopAtr);
+         SetGateStatus(index, "structure stop exceeds ATR cap", signal.reason);
          return false;
         }
       target = type == ORDER_TYPE_BUY ? entry + structuralDistance * InpBreakoutRewardRisk
@@ -1066,15 +1248,20 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
    if(budget <= 0.0)
      {
       PrintFormat("[RISK] %s no remaining risk budget", g_symbols[index]);
+      SetGateStatus(index, "daily/drawdown risk budget exhausted", signal.reason);
       return false;
      }
 
    double lots = SkLotsForRisk(g_symbols[index], type, entry, stop, budget, InpCommissionPerLot);
    if(lots <= 0.0)
+     {
+      SetGateStatus(index, "risk-sized volume below broker minimum", signal.reason);
       return false;
+     }
    if(!SkMarginOk(g_symbols[index], type, lots, entry, InpMarginUse))
      {
       PrintFormat("[RISK] %s margin check failed", g_symbols[index]);
+      SetGateStatus(index, "margin check failed", signal.reason);
       return false;
      }
 
@@ -1091,8 +1278,15 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       order_comment = StringSubstr(InpOrderComment, 0, prefix_len) + event_tag;
      }
    bool opened = g_traders[index].Market(type, lots, stop, target, order_comment);
-   if(!opened)
+   WriteExecutionAttempt(index, type, lots, entry, stop, target, opened, signal.reason, order_comment, control);
+   if(opened)
+      SetGateStatus(index, "entry order accepted", signal.reason);
+   else
+     {
+      string failure = g_traders[index].LastRetcodeDescription();
+      SetGateStatus(index, failure != "" ? "order rejected: " + failure : "order rejected by local validation", signal.reason);
       g_next_entry_allowed[index] = TimeCurrent() + MathMax(1, InpEntryCooldownMinutes) * 60;
+     }
    return opened;
   }
 
@@ -1271,15 +1465,37 @@ void EvaluateAll(const MMControl &control)
       ManageTimeExits(i, control);
       MMSnapshot snapshot;
       if(!ReadSnapshot(i, snapshot))
+        {
+         SetGateStatus(i, "market snapshot unavailable");
          continue;
+        }
       ManageBreakEven(i, snapshot);
       ManageTrailing(i, snapshot);
-      if(!control.enabled || control.news_block || control.kill_switch)
+      if(!control.enabled)
+        {
+         SetGateStatus(i, "trading disabled by control plane");
          continue;
+        }
+      if(control.kill_switch)
+        {
+         SetGateStatus(i, "global kill switch engaged");
+         continue;
+        }
+      if(control.news_block)
+        {
+         SetGateStatus(i, "news blackout active");
+         continue;
+        }
       if(!g_bars[i].IsNew())
+        {
+         SetGateStatus(i, "waiting for new closed bar");
          continue;
+        }
+      UpdateGateMetrics(i, snapshot);
       MMSignal signal = EvaluateSignal(i, snapshot);
-      if(signal.direction != MM_SIGNAL_NONE)
+      if(signal.direction == MM_SIGNAL_NONE)
+         SetGateStatus(i, signal.reason, "no setup");
+      else
          TryEnter(i, snapshot, signal, control);
      }
   }
@@ -1439,6 +1655,24 @@ void WriteStatus(const MMControl &control)
       g_catastrophic_halted ? "true" : "false", CatastrophicOverrideActive(control) ? "true" : "false", control.catastrophic_override_expiry_utc, EffectiveMaxPositionHoldHours(control),
       control.event_mode, control.event_key, EventPhaseName(control), control.event_usd_bias,
       control.event_type, control.event_symbols, control.event_source);
+   if(StringLen(json) > 0 && StringGetCharacter(json, StringLen(json) - 1) == '}')
+      json = StringSubstr(json, 0, StringLen(json) - 1);
+   json += ",\"gate_status\":[";
+   bool first_gate = true;
+   for(int gate_index = 0; gate_index < g_symbol_count; gate_index++)
+     {
+      if(g_symbols[gate_index] == "")
+         continue;
+      if(!first_gate)
+         json += ",";
+      first_gate = false;
+      string spread_json = g_gate_spread_points[gate_index] >= 0.0 ? DoubleToString(g_gate_spread_points[gate_index], 2) : "null";
+      string gate_updated = g_gate_updated[gate_index] > 0 ? TimeToString(g_gate_updated[gate_index], TIME_DATE | TIME_SECONDS) : "";
+      json += StringFormat("{\"symbol\":\"%s\",\"reason\":\"%s\",\"setup\":\"%s\",\"spread_points\":%s,\"atr_ratio\":%.2f,\"updated\":\"%s\"}",
+                           JsonEscape(g_symbols[gate_index]), JsonEscape(g_gate_reason[gate_index]), JsonEscape(g_gate_setup[gate_index]),
+                           spread_json, g_gate_atr_ratio[gate_index], gate_updated);
+     }
+   json += "]}";
    FileWriteString(handle, json);
    FileClose(handle);
    WriteTrades();
@@ -1586,5 +1820,46 @@ void OnTick()
      }
    EvaluateAll(g_control);
    WriteStatus(g_control);
+  }
+
+//+------------------------------------------------------------------+
+void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
+  {
+   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+      return;
+   if(!IsOurTransaction(trans))
+      return;
+   double spread_points = 0.0;
+   bool have_tick = false;
+   if(trans.symbol != "")
+     {
+      MqlTick tick;
+      double point = SymbolInfoDouble(trans.symbol, SYMBOL_POINT);
+      have_tick = SymbolInfoTick(trans.symbol, tick);
+      if(have_tick && point > 0.0)
+         spread_points = (tick.ask - tick.bid) / point;
+     }
+   string extra = "transaction_type=" + EnumToString(trans.type)
+                  + ";order_state=" + EnumToString(trans.order_state)
+                  + ";deal_type=" + IntegerToString((int)trans.deal_type)
+                  + ";result_request_id=" + IntegerToString((long)result.request_id);
+   if(trans.price_trigger > 0.0)
+      extra += ";price_trigger=" + DoubleToString(trans.price_trigger, 8);
+   AppendExecutionRow("transaction", EnumToString(trans.type), trans.symbol,
+                      trans.order > 0 ? IntegerToString((long)trans.order) : "",
+                      trans.deal > 0 ? IntegerToString((long)trans.deal) : "",
+                      trans.position > 0 ? IntegerToString((long)trans.position) : "",
+                      TransactionSideName(trans),
+                      trans.volume > 0.0 ? DoubleToString(trans.volume, 2) : "",
+                      "",
+                      trans.price > 0.0 ? DoubleToString(trans.price, 8) : "",
+                      "",
+                      have_tick ? DoubleToString(spread_points, 2) : "",
+                      trans.price_sl > 0.0 ? DoubleToString(trans.price_sl, 8) : "",
+                      trans.price_tp > 0.0 ? DoubleToString(trans.price_tp, 8) : "",
+                      result.retcode > 0 ? IntegerToString((int)result.retcode) : "",
+                      result.comment,
+                      "",
+                      extra);
   }
 //+------------------------------------------------------------------+

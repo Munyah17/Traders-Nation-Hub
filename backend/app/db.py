@@ -209,6 +209,35 @@ CREATE TABLE IF NOT EXISTS training_runs (
 CREATE INDEX IF NOT EXISTS idx_training_runs_created
     ON training_runs(created_at);
 
+CREATE TABLE IF NOT EXISTS broker_audit_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    source_path TEXT NOT NULL,
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    finished_at TEXT NOT NULL DEFAULT '',
+    account_server TEXT NOT NULL DEFAULT '',
+    company TEXT NOT NULL DEFAULT '',
+    account_currency TEXT NOT NULL DEFAULT '',
+    leverage INTEGER NOT NULL DEFAULT 0,
+    connected INTEGER NOT NULL DEFAULT 0,
+    max_bars INTEGER NOT NULL DEFAULT 0,
+    row_count INTEGER NOT NULL DEFAULT 0,
+    account_payload TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS broker_audit_rows (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES broker_audit_runs(id) ON DELETE CASCADE,
+    section TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    field_a TEXT NOT NULL DEFAULT '',
+    field_b TEXT NOT NULL DEFAULT '',
+    fields TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_broker_audit_rows_run
+    ON broker_audit_rows(run_id,section,symbol);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

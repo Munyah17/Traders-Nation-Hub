@@ -37,9 +37,42 @@ private:
    ulong             m_magic;
    datetime          m_retryAfter;   // no close attempts before this time (market closed)
    bool              m_closedNoted;
+   uint              m_last_retcode;
+   string            m_last_retcode_description;
+   ulong             m_last_order;
+   ulong             m_last_deal;
+   double            m_last_price;
+   double            m_last_bid;
+   double            m_last_ask;
+   double            m_last_volume;
+
+   void              ClearLastResult(void)
+     {
+      m_last_retcode = 0;
+      m_last_retcode_description = "";
+      m_last_order = 0;
+      m_last_deal = 0;
+      m_last_price = 0.0;
+      m_last_bid = 0.0;
+      m_last_ask = 0.0;
+      m_last_volume = 0.0;
+     }
+
+   void              CaptureResult(void)
+     {
+      m_last_retcode = m_trade.ResultRetcode();
+      m_last_retcode_description = m_trade.ResultRetcodeDescription();
+      m_last_order = m_trade.ResultOrder();
+      m_last_deal = m_trade.ResultDeal();
+      m_last_price = m_trade.ResultPrice();
+      m_last_bid = m_trade.ResultBid();
+      m_last_ask = m_trade.ResultAsk();
+      m_last_volume = m_trade.ResultVolume();
+     }
 
    bool              ResultOk(const string what)
      {
+      CaptureResult();
       uint rc = m_trade.ResultRetcode();
       if(rc == TRADE_RETCODE_DONE || rc == TRADE_RETCODE_PLACED || rc == TRADE_RETCODE_DONE_PARTIAL)
          return true;
@@ -49,7 +82,7 @@ private:
      }
 
 public:
-                     CSkTrader(void) : m_symbol(""), m_magic(0), m_retryAfter(0), m_closedNoted(false) {}
+                     CSkTrader(void) : m_symbol(""), m_magic(0), m_retryAfter(0), m_closedNoted(false) { ClearLastResult(); }
 
    bool              Init(const string symbol, const ulong magic, const ulong deviationPoints)
      {
@@ -66,6 +99,15 @@ public:
         }
       return true;
      }
+
+   uint              LastRetcode(void) const { return m_last_retcode; }
+   string            LastRetcodeDescription(void) const { return m_last_retcode_description; }
+   ulong             LastOrder(void) const { return m_last_order; }
+   ulong             LastDeal(void) const { return m_last_deal; }
+   double            LastPrice(void) const { return m_last_price; }
+   double            LastBid(void) const { return m_last_bid; }
+   double            LastAsk(void) const { return m_last_ask; }
+   double            LastVolume(void) const { return m_last_volume; }
 
    //--- distance check against the broker's minimum stop distance
    bool              StopsValid(const ENUM_ORDER_TYPE type, const double sl, const double tp) const
@@ -87,6 +129,7 @@ public:
    //--- market order; sl/tp are absolute prices (0 = none)
    bool              Market(const ENUM_ORDER_TYPE type, const double volume, double sl, double tp, const string comment)
      {
+      ClearLastResult();
       if(type != ORDER_TYPE_BUY && type != ORDER_TYPE_SELL)
          return false;
       sl = (sl > 0.0) ? SkNormalizePrice(m_symbol, sl) : 0.0;

@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .db import init_db, rows
-from .routers import accounts, ai, analytics, backtests, bots, event_trading, mt5, risk, trades, training
+from .routers import accounts, ai, analytics, backtests, bots, broker_audit, event_trading, mt5, risk, trades, training
 from .routers.analytics import collect_equity_snapshots
 from .services.ai_outcomes import evaluate_pending_outcomes
 from .services.control_plane import write_bot_control_preserving
@@ -82,6 +82,7 @@ app.include_router(ai.router)
 app.include_router(risk.router)
 app.include_router(mt5.router)
 app.include_router(backtests.router)
+app.include_router(broker_audit.router)
 app.include_router(training.router)
 app.include_router(event_trading.router)
 app.include_router(trades.router)

@@ -9,8 +9,11 @@
 
 input string InpSymbols        = "";     // Comma-separated symbols (empty = Market Watch)
 input int    InpBarYears       = 21;     // Years of bar history to request
+input int    InpBarDays        = 0;      // Days of bar history instead of years (0 = use years)
 input int    InpMaxTickYears   = 21;     // Years back to probe for real ticks
 input int    InpRecentTickDays = 5;      // Days of recent ticks for spread statistics
+input bool   InpEarliestTick   = true;   // Probe the earliest tick (downloads the full tick history)
+input bool   InpCatalog        = false;  // List every symbol the server offers
 input string InpOutputFile     = "MoneyMore_data_audit.txt";
 
 int g_file = INVALID_HANDLE;
@@ -41,7 +44,7 @@ int LoadRates(const string symbol, const ENUM_TIMEFRAMES tf, MqlRates &rates[])
    for(int attempt = 0; attempt < 40 && !IsStopped(); attempt++)
      {
       ResetLastError();
-      copied = CopyRates(symbol, tf, TimeTradeServer() - (datetime)InpBarYears * 366 * 86400, TimeTradeServer() + 86400, rates);
+      copied = CopyRates(symbol, tf, TimeTradeServer() - (datetime)(InpBarDays > 0 ? InpBarDays : InpBarYears * 366) * 86400, TimeTradeServer() + 86400, rates);
       if(copied > 0 && (bool)SeriesInfoInteger(symbol, tf, SERIES_SYNCHRONIZED))
          break;
       Sleep(500);
@@ -225,7 +228,7 @@ void AuditServerTime(const string symbol)
 int LoadTicksRange(const string symbol, MqlTick &ticks[], const datetime from, const datetime to)
   {
    int copied = -1;
-   for(int attempt = 0; attempt < 12 && !IsStopped(); attempt++)
+   for(int attempt = 0; attempt < 90 && !IsStopped(); attempt++)
      {
       ResetLastError();
       copied = CopyTicksRange(symbol, ticks, COPY_TICKS_ALL, (ulong)from * 1000, (ulong)to * 1000);
@@ -284,7 +287,7 @@ void AuditTicks(const string symbol)
   {
    MqlTick ticks[];
    int copied = -1;
-   for(int attempt = 0; attempt < 15 && !IsStopped(); attempt++)
+   for(int attempt = 0; InpEarliestTick && attempt < 15 && !IsStopped(); attempt++)
      {
       ResetLastError();
       copied = CopyTicks(symbol, ticks, COPY_TICKS_ALL, 1, 10);
@@ -295,7 +298,8 @@ void AuditTicks(const string symbol)
    string kv = "copied=" + IntegerToString(copied) + ";error=" + IntegerToString(copied > 0 ? 0 : GetLastError());
    if(copied > 0)
       kv += ";earliest_tick=" + TimeToString((datetime)(ticks[0].time_msc / 1000), TIME_DATE | TIME_SECONDS);
-   Emit("TICK_FIRST", symbol, "", "", kv);
+   if(InpEarliestTick)
+      Emit("TICK_FIRST", symbol, "", "", kv);
 
    datetime now = TimeTradeServer();
    int this_year = YearOf(now);
@@ -408,6 +412,16 @@ void OnStart()
    kv += ";gmt_time=" + TimeToString(gmt, TIME_DATE | TIME_SECONDS);
    kv += ";server_gmt_offset_hours=" + DoubleToString(MathRound((double)((long)server - (long)gmt) / 900.0) / 4.0, 2);
    Emit("ACCOUNT", "", "", "", kv);
+
+   if(InpCatalog)
+     {
+      int all = SymbolsTotal(false);
+      for(int i = 0; i < all && !IsStopped(); i++)
+        {
+         string name = SymbolName(i, false);
+         Emit("CATALOG", name, "", "", "path=" + SymbolInfoString(name, SYMBOL_PATH));
+        }
+     }
 
    string symbols[];
    if(InpSymbols == "")

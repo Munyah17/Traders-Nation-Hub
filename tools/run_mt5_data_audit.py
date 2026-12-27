@@ -22,7 +22,6 @@ from pathlib import Path
 TERMINAL_ROOT = Path(r"C:\Program Files\MetaTrader 5")
 OUTPUT_NAME = "MoneyMore_data_audit.txt"
 AUDIT_MAX_BARS = 100_000_000
-MIN_FREE_BYTES = 5 * 1024**3
 
 
 def terminal_running() -> bool:
@@ -48,14 +47,20 @@ def main() -> int:
     ap.add_argument("--symbol", default="XAUUSD", help="chart symbol the script is attached to")
     ap.add_argument("--symbols", default="", help="comma-separated symbols (default: every Market Watch symbol)")
     ap.add_argument("--bar-years", type=int, default=21, help="years of bar history to request")
+    ap.add_argument("--bar-days", type=int, default=0, help="days of bar history instead of --bar-years (0 = use years)")
+    ap.add_argument("--tick-years", type=int, default=21, help="years back to sample real ticks")
+    ap.add_argument("--no-earliest-tick", action="store_true", help="skip the earliest-tick probe, which downloads the full tick history")
+    ap.add_argument("--catalog", action="store_true", help="also list every symbol the server offers")
+    ap.add_argument("--min-free-gb", type=float, default=5.0, help="stop when the terminal drive has less free space than this")
     ap.add_argument("--timeout", type=int, default=3600)
     ap.add_argument("--out", default="tester_runs/data_audit")
     args = ap.parse_args()
 
     if terminal_running():
         sys.exit("FAIL: terminal64.exe is running; close MetaTrader 5 first")
-    if shutil.disk_usage(TERMINAL_ROOT).free < MIN_FREE_BYTES:
-        sys.exit("FAIL: less than 5 GB free on the terminal drive; history download could fill the disk")
+    min_free = int(args.min_free_gb * 1024**3)
+    if shutil.disk_usage(TERMINAL_ROOT).free < min_free:
+        sys.exit(f"FAIL: less than {args.min_free_gb} GB free on the terminal drive; history download could fill the disk")
     if not (TERMINAL_ROOT / "MQL5" / "Scripts" / "MoneyMore" / "MoneyMoreDataAudit.ex5").exists():
         sys.exit("FAIL: compile the audit script first with tools/compile_mql5_local.py")
 
@@ -66,7 +71,11 @@ def main() -> int:
 
     preset = TERMINAL_ROOT / "MQL5" / "Presets" / "MoneyMoreDataAudit.set"
     preset.parent.mkdir(parents=True, exist_ok=True)
-    preset.write_text(f"InpSymbols={args.symbols}\nInpBarYears={args.bar_years}\n", encoding="utf-16")
+    preset.write_text(
+        f"InpSymbols={args.symbols}\nInpBarYears={args.bar_years}\nInpBarDays={args.bar_days}\nInpMaxTickYears={args.tick_years}\n"
+        f"InpEarliestTick={str(not args.no_earliest_tick).lower()}\nInpCatalog={str(args.catalog).lower()}\n",
+        encoding="utf-16",
+    )
     ini = Path(tempfile.mkdtemp(prefix="mm_audit_")) / "audit.ini"
     ini.write_text(
         "[StartUp]\n"
@@ -87,6 +96,9 @@ def main() -> int:
                     break
             except PermissionError:
                 pass
+            if shutil.disk_usage(TERMINAL_ROOT).free < min_free:
+                print(f"STOPPING: less than {args.min_free_gb} GB free on the terminal drive")
+                break
             time.sleep(5)
     finally:
         subprocess.run(["taskkill", "/PID", str(process.pid)], capture_output=True)

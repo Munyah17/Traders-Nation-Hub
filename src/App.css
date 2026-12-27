@@ -865,6 +865,19 @@ td small {
   text-transform: capitalize;
 }
 
+.report-row {
+  cursor: pointer;
+}
+
+.report-row:hover {
+  background: var(--subtle-surface);
+}
+
+.report-row.selected-report-row,
+.report-row.selected-report-row:hover {
+  background: var(--selected-row);
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

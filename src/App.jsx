@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from './lib/api'
 import './App.css'
 
@@ -185,6 +185,102 @@ function formatPositionsDetail(value) {
 function tabFromLocation() {
   const requested = new URLSearchParams(window.location.search).get('tab')
   return navigation.some((item) => item.id === requested) ? requested : 'overview'
+}
+
+const COLOR_SCHEME_STORAGE_KEY = 'color-scheme'
+
+function normalizeColorScheme(value) {
+  return value === 'light' || value === 'dark' ? value : null
+}
+
+function readStoredColorScheme() {
+  try {
+    return normalizeColorScheme(window.localStorage.getItem(COLOR_SCHEME_STORAGE_KEY))
+  } catch {
+    return null
+  }
+}
+
+function readSystemColorScheme() {
+  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+}
+
+function persistColorScheme(value) {
+  try {
+    if (value) window.localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, value)
+    else window.localStorage.removeItem(COLOR_SCHEME_STORAGE_KEY)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function useColorScheme() {
+  const [storedColorScheme, setStoredColorScheme] = useState(readStoredColorScheme)
+  const [systemColorScheme, setSystemColorScheme] = useState(readSystemColorScheme)
+  const renderedColorScheme = storedColorScheme || systemColorScheme
+
+  useEffect(() => {
+    const systemMedia = window.matchMedia('(prefers-color-scheme: dark)')
+    const handleSystemChange = (event) => {
+      setSystemColorScheme(event.matches ? 'dark' : 'light')
+    }
+    const handleStorage = (event) => {
+      if (event.key !== null && event.key !== COLOR_SCHEME_STORAGE_KEY) return
+      setStoredColorScheme(normalizeColorScheme(event.newValue))
+    }
+    systemMedia.addEventListener('change', handleSystemChange)
+    window.addEventListener('storage', handleStorage)
+    return () => {
+      systemMedia.removeEventListener('change', handleSystemChange)
+      window.removeEventListener('storage', handleStorage)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]')
+    if (colorSchemeMeta) colorSchemeMeta.content = storedColorScheme || 'light dark'
+    const themeColorMeta = document.querySelector('meta[name="theme-color"]')
+    if (themeColorMeta) themeColorMeta.content = renderedColorScheme === 'dark' ? '#090c0f' : '#f4f7f5'
+  }, [storedColorScheme, renderedColorScheme])
+
+  const toggleColorScheme = useCallback(() => {
+    const targetScheme = renderedColorScheme === 'dark' ? 'light' : 'dark'
+    const nextStoredScheme = targetScheme === systemColorScheme ? null : targetScheme
+    persistColorScheme(nextStoredScheme)
+    setStoredColorScheme(nextStoredScheme)
+  }, [renderedColorScheme, systemColorScheme])
+
+  return { renderedColorScheme, toggleColorScheme }
+}
+
+function SunIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41" />
+    </svg>
+  )
+}
+
+function MoonIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M20 13.6A8 8 0 0 1 10.4 4 8 8 0 1 0 20 13.6z" />
+    </svg>
+  )
+}
+
+function ThemeToggle() {
+  const { renderedColorScheme, toggleColorScheme } = useColorScheme()
+  const targetScheme = renderedColorScheme === 'dark' ? 'light' : 'dark'
+
+  return (
+    <button type="button" className="theme-toggle" aria-label={`Switch to ${targetScheme} theme`} title={`Switch to ${targetScheme} theme`} onClick={toggleColorScheme}>
+      {targetScheme === 'light' ? <SunIcon /> : <MoonIcon />}
+      <span className="theme-toggle-label">{targetScheme === 'light' ? 'Light' : 'Dark'}</span>
+    </button>
+  )
 }
 
 function Pill({ children, tone = 'neutral' }) {
@@ -1101,6 +1197,7 @@ function App() {
             <span className="refresh-meta">{lastUpdated ? `Updated ${formatTimestamp(lastUpdated)}` : 'Not updated yet'}</span>
             <button type="button" onClick={() => setPaused((current) => !current)}>{paused ? 'Resume Updates' : 'Pause Updates'}</button>
             <button type="button" className="secondary" onClick={refreshNow} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Data'}</button>
+            <ThemeToggle />
           </div>
         </header>
 
@@ -2268,7 +2365,7 @@ function App() {
                 </thead>
                 <tbody>
                   {testerReports.map((report) => (
-                    <tr key={report.id} onClick={() => selectTesterReport(report.id)} style={{ cursor: 'pointer', background: selectedReportId === report.id ? 'rgba(120,160,255,0.10)' : undefined }}>
+                    <tr key={report.id} className={`report-row${selectedReportId === report.id ? ' selected-report-row' : ''}`} onClick={() => selectTesterReport(report.id)}>
                       <td translate="no"><strong>{report.id}</strong></td>
                       <td>{report.symbol || '—'} {report.timeframe}</td>
                       <td><small>{report.date_from} → {report.date_to}</small></td>
@@ -2331,7 +2428,7 @@ function App() {
                               <td>{deal.direction || '—'}</td>
                               <td>{deal.volume || ''}</td>
                               <td translate="no">{deal.price || ''}</td>
-                              <td><strong style={{ color: deal.profit > 0 ? '#6fd3a7' : deal.profit < 0 ? '#e07a7a' : undefined }}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
+                              <td><strong className={deal.profit > 0 ? 'profit-positive' : deal.profit < 0 ? 'profit-negative' : undefined}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
                               <td translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
                               <td><small translate="no">{deal.comment}</small></td>
                             </tr>

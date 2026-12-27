@@ -1,6 +1,8 @@
 import asyncio
+import json
 import os
 from contextlib import suppress
+from pathlib import Path
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,7 +15,19 @@ from .services.ai_outcomes import evaluate_pending_outcomes
 from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
 
-app = FastAPI(title="Money More MT5 Control Plane", version="0.1.0")
+
+def _read_app_version() -> str:
+    version_path = Path(__file__).resolve().parents[2] / "version.json"
+    try:
+        data = json.loads(version_path.read_text(encoding="utf-8"))
+        version = str(data.get("version", "")).strip()
+        return version or "0.0.0"
+    except Exception:
+        return "0.0.0"
+
+
+APP_VERSION = _read_app_version()
+app = FastAPI(title="Money More MT5 Control Plane", version=APP_VERSION)
 collector_task: asyncio.Task | None = None
 event_monitor_task: asyncio.Task | None = None
 outcome_task: asyncio.Task | None = None
@@ -72,7 +86,7 @@ async def optional_bearer_auth(request: Request, call_next):
 
 @app.get("/api/health")
 def health() -> dict:
-    return {"ok": True, "service": "money-more-control-plane"}
+    return {"ok": True, "service": "money-more-control-plane", "version": APP_VERSION}
 
 
 app.include_router(accounts.router)

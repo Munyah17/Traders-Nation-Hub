@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import versionInfo from '../version.json'
 import { api } from './lib/api'
 import './App.css'
 
@@ -1289,6 +1290,10 @@ function App() {
           <div className="status-row">
             <span>Kill switch</span>
             <Pill tone={risk?.global_kill_switch ? 'bad' : 'good'}>{risk?.global_kill_switch ? 'Engaged' : 'Clear'}</Pill>
+          </div>
+          <div className="status-row">
+            <span>Version</span>
+            <Pill tone="neutral">v{versionInfo.version}</Pill>
           </div>
         </div>
       </aside>

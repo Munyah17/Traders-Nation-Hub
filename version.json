@@ -1,0 +1,192 @@
+{
+  "version": "0.0.23",
+  "increment": "0.0.1",
+  "buildCount": 23,
+  "updatedAt": "2026-12-27T11:45:34.337Z",
+  "history": [
+    {
+      "version": "0.0.23",
+      "commit": null,
+      "date": "2026-12-27T11:45:34.337Z",
+      "author": "Munyah17",
+      "type": "update",
+      "summary": "Add automated +0.0.1 version tracker and backfill commit history"
+    },
+    {
+      "version": "0.0.22",
+      "commit": "a94309a",
+      "date": "2026-12-27T13:39:55+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add MT5 data-depth audit results and training-pipeline design"
+    },
+    {
+      "version": "0.0.21",
+      "commit": "3b19557",
+      "date": "2026-12-27T12:45:01+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add broker training data, scalp shadow mode, and portfolio exposure"
+    },
+    {
+      "version": "0.0.20",
+      "commit": "07e8dee",
+      "date": "2026-12-27T11:53:31+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add Live Trade Gates panel to dashboard"
+    },
+    {
+      "version": "0.0.19",
+      "commit": "fd01b0a",
+      "date": "2026-12-27T11:52:21+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add execution telemetry pipeline and broker audit ingestion"
+    },
+    {
+      "version": "0.0.18",
+      "commit": "37415cc",
+      "date": "2026-12-27T11:44:35+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Fix mobile responsiveness: card-table transformation, zero overflow at all widths"
+    },
+    {
+      "version": "0.0.17",
+      "commit": "0c15160",
+      "date": "2026-12-27T11:15:14+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Restore validation evidence and add broker data audit"
+    },
+    {
+      "version": "0.0.16",
+      "commit": "cf6eb0c",
+      "date": "2026-12-27T11:03:12+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Micro-scalp mode, guard calibration keys, cost-aware scalp training"
+    },
+    {
+      "version": "0.0.15",
+      "commit": "87b0cf3",
+      "date": "2026-12-27T10:41:59+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Harden volatile-event evidence and outcome attribution"
+    },
+    {
+      "version": "0.0.14",
+      "commit": "4fef480",
+      "date": "2026-12-27T10:40:37+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Use a solid white light-mode background"
+    },
+    {
+      "version": "0.0.13",
+      "commit": "92f4f45",
+      "date": "2026-12-27T10:32:18+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Finish light and dark theme switching"
+    },
+    {
+      "version": "0.0.12",
+      "commit": "6070c47",
+      "date": "2026-12-27T10:26:53+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Align volatile-event risk limits at 2% across all layers"
+    },
+    {
+      "version": "0.0.11",
+      "commit": "92c0aa4",
+      "date": "2026-12-27T10:17:32+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add event-trade outcome attribution and 2% event approval sizing"
+    },
+    {
+      "version": "0.0.10",
+      "commit": "9bc4bd6",
+      "date": "2026-12-27T00:14:41+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add horizon-aware capital controls and trade analytics"
+    },
+    {
+      "version": "0.0.9",
+      "commit": "633c3ec",
+      "date": "2026-12-26T23:24:01+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Enforce capital-preserving autonomous trading controls"
+    },
+    {
+      "version": "0.0.8",
+      "commit": "363921c",
+      "date": "2026-12-26T22:46:41+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Surface Strategy Tester reports and trade data on the dashboard"
+    },
+    {
+      "version": "0.0.7",
+      "commit": "2ed7d3e",
+      "date": "2026-12-26T21:05:51+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add provider-independent AI layer with validation, logging, and outcome scoring"
+    },
+    {
+      "version": "0.0.6",
+      "commit": "695e045",
+      "date": "2026-12-26T20:28:39+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Make dashboard risk settings real and bot status truthful"
+    },
+    {
+      "version": "0.0.5",
+      "commit": "ea1bd4d",
+      "date": "2026-12-26T20:08:04+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Curate assistant skills for faster trading work"
+    },
+    {
+      "version": "0.0.4",
+      "commit": "0ab9cb6",
+      "date": "2026-12-26T19:54:48+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add leakage-aware market research training pipeline"
+    },
+    {
+      "version": "0.0.3",
+      "commit": "f8c0135",
+      "date": "2026-12-25T02:35:50+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Prepare backend for per-bot MT5 control metadata"
+    },
+    {
+      "version": "0.0.2",
+      "commit": "2761e8e",
+      "date": "2026-12-24T17:44:19+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Document git workflow and commit/push rule in AGENTS.md"
+    },
+    {
+      "version": "0.0.1",
+      "commit": "7349d94",
+      "date": "2026-12-24T17:40:38+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Initial commit: MT5 control console with revenue analytics and audited UI"
+    }
+  ]
+}

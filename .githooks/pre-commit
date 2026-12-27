@@ -1,0 +1,4 @@
+#!/bin/sh
+set -e
+
+node tools/version-tracker.mjs pre-commit

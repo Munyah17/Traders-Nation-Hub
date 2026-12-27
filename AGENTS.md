@@ -153,6 +153,11 @@ This workspace intentionally uses a small curated skill set. Do not bulk-install
 The GitHub remote is `https://github.com/Munyah17/Traders-Nation-Hub.git` (branch `main`).
 
 - Always commit and push updates after verifying them: run the build/lint checks first, then commit and push to `origin main` in the same session.
+- **Version tracking (+0.0.1 per build, update, development milestone, or commit):**
+  - `version.json` is the single source of truth, kept in sync with `package.json`, `package-lock.json`, the FastAPI `/api/health` endpoint, and the dashboard sidebar badge.
+  - Every build (`npm run build`), manual bump (`npm run version:bump` / `npm run version:dev`), and git commit increments the patch version by `+0.0.1`.
+  - Run `npm run hooks:install` once per clone (also runs automatically on `npm install`) to enable `.githooks/pre-commit` (auto-bumps `+0.0.1` if not already bumped since `HEAD` and stages version files) and `.githooks/post-commit` (tags `HEAD` as `v<version>`).
+  - Run `npm run version:sync` to reconcile any commits pushed without hooks, and `git push origin main --tags` so version tags stay synced on GitHub. Use `npm run build:check` (or `SKIP_VERSION_BUMP=1 npm run build`) for a read-only build check without bumping.
 - Do not commit machine-local AI tooling directories, `backend/data/` (DPAPI credential store), runtime state, or build artifacts — see `.gitignore`.
 - No git identity is configured globally. Use per-commit identity flags (`git -c user.name="Munyah17" -c user.email="Munyah17@users.noreply.github.com" commit ...`) unless the user says otherwise.
 

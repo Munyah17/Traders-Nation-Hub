@@ -9,7 +9,9 @@ from ..services.control_plane import bot_runtime, write_bot_control, write_bot_c
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
 VALID_MT5_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "W1", "MN1"}
-VALID_STRATEGY_MODES = {"adaptive", "scalp", "swing"}
+VALID_STRATEGY_MODES = {"adaptive", "scalp", "swing", "micro-scalp"}
+MICRO_SCALP_MAX_RISK_PERCENT = 30.0
+NORMAL_MAX_RISK_PERCENT = 5.0
 HOLDING_HORIZON_PRESETS = [
     {
         "id": "scalp-session",
@@ -92,7 +94,27 @@ def validate_timeframe_and_mode(timeframe: str | None = None, strategy_mode: str
     if timeframe is not None and timeframe.upper() not in VALID_MT5_TIMEFRAMES:
         raise HTTPException(status_code=400, detail="timeframe must be a native MT5 timeframe: M1, M5, M15, M30, H1, H2, H4, H6, H12, D1, W1, or MN1")
     if strategy_mode is not None and strategy_mode.lower() not in VALID_STRATEGY_MODES:
-        raise HTTPException(status_code=400, detail="strategy_mode must be adaptive, scalp, or swing")
+        raise HTTPException(status_code=400, detail="strategy_mode must be adaptive, scalp, swing, or micro-scalp")
+
+
+def validate_micro_scalp_opt_in(strategy_mode: str, micro_scalp_ack: bool, max_risk_percent: float) -> None:
+    """micro-scalp is an explicit opt-in mode: the owner must acknowledge the ruin math,
+    and risk per trade is hard-bounded by the mode-aware ceiling."""
+    if strategy_mode.lower() == "micro-scalp":
+        if not micro_scalp_ack:
+            raise HTTPException(
+                status_code=400,
+                detail="micro-scalp requires micro_scalp_ack=true: at elevated risk per trade a few consecutive "
+                       "losses can destroy most of a small account (3 losses at 30% risk = -66%).",
+            )
+        if max_risk_percent > MICRO_SCALP_MAX_RISK_PERCENT:
+            raise HTTPException(status_code=400, detail=f"max_risk_percent cannot exceed {MICRO_SCALP_MAX_RISK_PERCENT} even in micro-scalp mode")
+    elif max_risk_percent > NORMAL_MAX_RISK_PERCENT:
+        raise HTTPException(
+            status_code=400,
+            detail=f"max_risk_percent cannot exceed {NORMAL_MAX_RISK_PERCENT} outside micro-scalp mode; "
+                   "higher risk requires the explicit micro-scalp opt-in",
+        )
 
 
 def public_bot(bot: dict, *, with_runtime: bool = False) -> dict:
@@ -103,6 +125,7 @@ def public_bot(bot: dict, *, with_runtime: bool = False) -> dict:
         result["symbols"] = []
     result["ai_enabled"] = bool(result.get("ai_enabled"))
     result["volatile_events_enabled"] = bool(result.get("volatile_events_enabled"))
+    result["micro_scalp_ack"] = bool(result.get("micro_scalp_ack"))
     if with_runtime:
         result["runtime"] = bot_runtime(bot)
     return result
@@ -134,6 +157,7 @@ def create_bot(payload: BotIn) -> dict:
         payload.timeframe, payload.strategy_mode, payload.max_position_hold_hours, payload.holding_horizon,
     )
     validate_timeframe_and_mode(timeframe, strategy_mode)
+    validate_micro_scalp_opt_in(strategy_mode, payload.micro_scalp_ack, payload.max_risk_percent)
     if max_position_hold_hours < 1 or max_position_hold_hours > 4320:
         raise HTTPException(status_code=400, detail="max_position_hold_hours must be between 1 and 4320 (6 months)")
     if payload.account_id and not row("SELECT id FROM accounts WHERE id=?", (payload.account_id,)):
@@ -141,14 +165,15 @@ def create_bot(payload: BotIn) -> dict:
     bot_id = execute(
         """
         INSERT INTO bots(account_id,name,symbols,timeframe,strategy_mode,ai_enabled,max_risk_percent,
-                         max_daily_loss_percent,max_drawdown_percent,max_positions,max_spread_points,
+                         max_daily_loss_percent,max_drawdown_percent,float_shield_percent,micro_scalp_ack,max_positions,max_spread_points,
                          max_position_hold_hours,volatile_events_enabled,volatile_event_risk_percent,volatile_event_max_spread_points,volatile_event_max_positions)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             payload.account_id, payload.name, json.dumps(payload.symbols), timeframe.upper(),
             strategy_mode.lower(), int(payload.ai_enabled), payload.max_risk_percent,
-            payload.max_daily_loss_percent, payload.max_drawdown_percent, payload.max_positions,
+            payload.max_daily_loss_percent, payload.max_drawdown_percent, payload.float_shield_percent,
+            int(bool(payload.micro_scalp_ack)), payload.max_positions,
             payload.max_spread_points, max_position_hold_hours, int(payload.volatile_events_enabled), payload.volatile_event_risk_percent,
             payload.volatile_event_max_spread_points, payload.volatile_event_max_positions,
         ),
@@ -178,6 +203,11 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
         changes["strategy_mode"] = strategy_mode
         changes["max_position_hold_hours"] = max_hours
     validate_timeframe_and_mode(changes.get("timeframe"), changes.get("strategy_mode"))
+    existing = get_bot_or_404(bot_id)
+    merged_mode = (changes.get("strategy_mode") or existing.get("strategy_mode") or "adaptive").lower()
+    merged_ack = bool(changes["micro_scalp_ack"]) if "micro_scalp_ack" in changes else bool(existing.get("micro_scalp_ack"))
+    merged_risk = float(changes["max_risk_percent"]) if "max_risk_percent" in changes else float(existing.get("max_risk_percent") or 0.5)
+    validate_micro_scalp_opt_in(merged_mode, merged_ack, merged_risk)
     if "timeframe" in changes:
         changes["timeframe"] = changes["timeframe"].upper()
     if "strategy_mode" in changes:
@@ -189,7 +219,7 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     values = []
     for field in (
         "account_id", "name", "timeframe", "strategy_mode", "status", "max_risk_percent",
-        "max_daily_loss_percent", "max_drawdown_percent", "max_positions", "max_spread_points",
+        "max_daily_loss_percent", "max_drawdown_percent", "float_shield_percent", "max_positions", "max_spread_points",
         "max_position_hold_hours", "volatile_event_risk_percent", "volatile_event_max_spread_points", "volatile_event_max_positions",
     ):
         if field in changes:
@@ -204,12 +234,16 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
     if "volatile_events_enabled" in changes:
         assignments.append("volatile_events_enabled=?")
         values.append(int(bool(changes["volatile_events_enabled"])))
+    if "micro_scalp_ack" in changes:
+        assignments.append("micro_scalp_ack=?")
+        values.append(int(bool(changes["micro_scalp_ack"])))
     if assignments:
         assignments.append("updated_at=CURRENT_TIMESTAMP")
         execute(f"UPDATE bots SET {', '.join(assignments)} WHERE id=?", (*values, bot_id))
     control_fields = {
         "symbols", "timeframe", "strategy_mode", "max_risk_percent", "max_positions", "max_spread_points",
-        "max_position_hold_hours", "volatile_events_enabled", "volatile_event_risk_percent",
+        "max_position_hold_hours", "max_daily_loss_percent", "max_drawdown_percent", "float_shield_percent",
+        "volatile_events_enabled", "volatile_event_risk_percent",
         "volatile_event_max_spread_points", "volatile_event_max_positions",
     }
     if any(field in control_fields or field.startswith("volatile_event") for field in changes):

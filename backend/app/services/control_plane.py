@@ -76,6 +76,9 @@ def write_control_file(
     max_position_hold_hours: int | None = None,
     timeframe: str | None = None,
     strategy_mode: str | None = None,
+    daily_loss_percent: float | None = None,
+    drawdown_percent: float | None = None,
+    float_shield_percent: float | None = None,
     event_fields: dict | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
@@ -96,7 +99,10 @@ def write_control_file(
         ("symbols", "|".join(s.replace("|", " ").strip() for s in symbols if s.strip())),
     ]
     if risk_percent is not None:
-        values.append(("risk_percent", f"{max(0.0, min(5.0, risk_percent)):.2f}"))
+        #--- mirrors the EA's own ceiling: risk above 5% is only ever written for
+        #--- explicit micro-scalp bots; the EA re-enforces the same per-mode cap
+        risk_ceiling = 30.0 if (strategy_mode or "").lower() == "micro-scalp" else 5.0
+        values.append(("risk_percent", f"{max(0.0, min(risk_ceiling, risk_percent)):.2f}"))
     if max_spread_points is not None:
         values.append(("max_spread_points", str(max(0, max_spread_points))))
     if max_position_hold_hours is not None:
@@ -105,6 +111,12 @@ def write_control_file(
         values.append(("timeframe", timeframe.upper()))
     if strategy_mode:
         values.append(("strategy_mode", strategy_mode.lower()))
+    if daily_loss_percent is not None:
+        values.append(("daily_loss_percent", f"{max(0.0, min(100.0, daily_loss_percent)):.2f}"))
+    if drawdown_percent is not None:
+        values.append(("drawdown_percent", f"{max(0.0, min(100.0, drawdown_percent)):.2f}"))
+    if float_shield_percent is not None:
+        values.append(("float_shield_percent", f"{max(0.0, min(100.0, float_shield_percent)):.2f}"))
     override = catastrophic_override_state()
     values.append(("catastrophic_override", "1" if override["active"] else "0"))
     values.append(("catastrophic_override_expiry_utc", str(override["expiry"] if override["active"] else 0)))
@@ -190,6 +202,9 @@ def write_bot_control(
         max_position_hold_hours=int(max_hold_hours) if max_hold_hours is not None else None,
         timeframe=bot.get("timeframe"),
         strategy_mode=bot.get("strategy_mode"),
+        daily_loss_percent=float(bot["max_daily_loss_percent"]) if bot.get("max_daily_loss_percent") is not None else None,
+        drawdown_percent=float(bot["max_drawdown_percent"]) if bot.get("max_drawdown_percent") is not None else None,
+        float_shield_percent=float(bot["float_shield_percent"]) if bot.get("float_shield_percent") is not None else None,
         event_fields=event_fields,
         name=bot.get("control_file") or CONTROL_FILE_NAME,
         root=bot_files_root(bot),

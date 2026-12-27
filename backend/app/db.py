@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS bots (
     max_risk_percent REAL NOT NULL DEFAULT 0.5,
     max_daily_loss_percent REAL NOT NULL DEFAULT 2.0,
     max_drawdown_percent REAL NOT NULL DEFAULT 6.0,
+    float_shield_percent REAL NOT NULL DEFAULT 1.5,
+    micro_scalp_ack INTEGER NOT NULL DEFAULT 0,
     max_positions INTEGER NOT NULL DEFAULT 2,
     max_spread_points INTEGER NOT NULL DEFAULT 350,
     max_position_hold_hours INTEGER NOT NULL DEFAULT 4320,
@@ -238,6 +240,10 @@ def init_db() -> None:
             conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_max_spread_points INTEGER NOT NULL DEFAULT 250")
         if "volatile_event_max_positions" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_max_positions INTEGER NOT NULL DEFAULT 1")
+        if "float_shield_percent" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN float_shield_percent REAL NOT NULL DEFAULT 1.5")
+        if "micro_scalp_ack" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN micro_scalp_ack INTEGER NOT NULL DEFAULT 0")
         decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_decisions)")}
         decision_migrations = [
             ("provider", "ALTER TABLE ai_decisions ADD COLUMN provider TEXT NOT NULL DEFAULT ''"),

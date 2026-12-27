@@ -103,6 +103,10 @@ input int               InpSessionStartUtc     = 7;              // Session star
 input int               InpSessionEndUtc       = 20;             // Session end hour UTC (exclusive)
 input int               InpNoEntryBeforeEnd    = 15;             // No entries in last N session minutes (-1=off)
 input int               InpScalpFlattenBeforeEndMinutes = 5;       // Scalp/adaptive-intraday mode: flatten before session end (0=off)
+input double            InpMicroScalpStopAtr     = 0.7;            // Micro-scalp: stop distance in ATR
+input double            InpMicroScalpTargetAtr   = 0.8;            // Micro-scalp: target distance in ATR
+input int               InpMicroScalpMaxHoldMinutes = 45;          // Micro-scalp: force-exit after N minutes (0=off)
+input double            InpMicroScalpSpreadMaxFrac  = 0.20;        // Micro-scalp: skip if spread exceeds this fraction of stop distance
 input ENUM_MM_ENTRY_MODE InpEntryMode           = MM_ENTRY_PULLBACK; // Entry model
 
 enum ENUM_MM_SIGNAL
@@ -127,6 +131,9 @@ struct MMControl
    double   risk_percent;
    int      max_spread_points;
    int      max_position_hold_hours;
+   double   daily_loss_percent;
+   double   drawdown_percent;
+   double   float_shield_percent;
    bool     catastrophic_override;
    long     catastrophic_override_expiry_utc;
    long     control_version;
@@ -217,6 +224,9 @@ void ResetControl(MMControl &control)
    control.risk_percent    = -1.0;
    control.max_spread_points = -1;
    control.max_position_hold_hours = -1;
+   control.daily_loss_percent   = -1.0;
+   control.drawdown_percent     = -1.0;
+   control.float_shield_percent = -1.0;
    control.catastrophic_override = false;
    control.catastrophic_override_expiry_utc = 0;
    control.control_version = 0;
@@ -412,7 +422,7 @@ ENUM_TIMEFRAMES EffectiveTimeframe(const MMControl &control)
 //+------------------------------------------------------------------+
 bool ValidStrategyMode(const string mode)
   {
-   return mode == "adaptive" || mode == "scalp" || mode == "swing";
+   return mode == "adaptive" || mode == "scalp" || mode == "swing" || mode == "micro-scalp";
   }
 
 //+------------------------------------------------------------------+
@@ -469,7 +479,13 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
    else if(key == "strategy_mode")
       control.strategy_mode = value;
    else if(key == "risk_percent")
-      control.risk_percent = MathMax(0.0, MathMin(5.0, StringToDouble(value)));
+      control.risk_percent = MathMax(0.0, MathMin(30.0, StringToDouble(value)));
+   else if(key == "daily_loss_percent")
+      control.daily_loss_percent = MathMax(0.0, MathMin(100.0, StringToDouble(value)));
+   else if(key == "drawdown_percent")
+      control.drawdown_percent = MathMax(0.0, MathMin(100.0, StringToDouble(value)));
+   else if(key == "float_shield_percent")
+      control.float_shield_percent = MathMax(0.0, MathMin(100.0, StringToDouble(value)));
    else if(key == "max_spread_points")
       control.max_spread_points = (int)MathMax(0, StringToInteger(value));
    else if(key == "max_position_hold_hours")
@@ -594,9 +610,58 @@ bool EventSymbolAllowed(const MMControl &control, const string symbol)
   }
 
 //+------------------------------------------------------------------+
+double EffectiveDailyLossPercent(const MMControl &control)
+  {
+   return control.daily_loss_percent >= 0.0 ? control.daily_loss_percent : InpMaxDailyLossPercent;
+  }
+
+double EffectiveDrawdownPercent(const MMControl &control)
+  {
+   return control.drawdown_percent >= 0.0 ? control.drawdown_percent : InpMaxDrawdownPercent;
+  }
+
+double EffectiveFloatShieldPercent(const MMControl &control)
+  {
+   return control.float_shield_percent >= 0.0 ? control.float_shield_percent : InpFloatShieldPercent;
+  }
+
+double g_guard_daily_applied   = -1.0;
+double g_guard_dd_applied      = -1.0;
+double g_guard_shield_applied  = -1.0;
+
+void ApplyGuardCalibration(const MMControl &control)
+  {
+   double daily   = EffectiveDailyLossPercent(control);
+   double dd      = EffectiveDrawdownPercent(control);
+   double shield  = EffectiveFloatShieldPercent(control);
+   if(daily == g_guard_daily_applied && dd == g_guard_dd_applied && shield == g_guard_shield_applied)
+      return;
+   double base = g_start_balance > 0.0 ? g_start_balance : AccountInfoDouble(ACCOUNT_BALANCE);
+   double dailyLimit  = base * daily / 100.0;
+   double maxLoss     = base * dd / 100.0;
+   double floatShield = base * shield / 100.0;
+   //--- Init re-reads the persisted start balance and daily base, so loss memory is
+   //--- preserved; only the money limits rescale to the bot-configured percentages
+   if(!g_guard.Init(GetPointer(g_clock), InpMagic, 0.0, dailyLimit, SK_DAY_BASIS_EQUITY,
+                    SK_ZONE_UTC, 0, 0, maxLoss, floatShield, 0.0))
+     {
+      Print("[RISK] guard recalibration failed; keeping previous limits");
+      return;
+     }
+   g_guard_daily_applied  = daily;
+   g_guard_dd_applied     = dd;
+   g_guard_shield_applied = shield;
+   PrintFormat("[RISK] guard calibrated from control | daily %.2f%% ($%.2f) | drawdown %.2f%% ($%.2f) | shield %.2f%% ($%.2f)",
+               daily, dailyLimit, dd, maxLoss, shield, floatShield);
+  }
+
 double EffectiveRiskPercent(const MMControl &control)
   {
    double risk = control.risk_percent >= 0.0 ? control.risk_percent : InpRiskPercent;
+   //--- risk above 5% is only ever applied in explicit micro-scalp mode; every other
+   //--- mode keeps the conservative ceiling even if the control file carries more
+   double ceiling = EffectiveStrategyMode(control) == "micro-scalp" ? 30.0 : 5.0;
+   risk = MathMin(risk, ceiling);
    if(EventPhase(control) == 2 && control.event_risk_percent > 0.0)
       risk = MathMin(risk, control.event_risk_percent);
    return risk;
@@ -936,12 +1001,37 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
       return false;
    ENUM_ORDER_TYPE type = signal.direction == MM_SIGNAL_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double entry = type == ORDER_TYPE_BUY ? tick.ask : tick.bid;
-   double stopDistance  = snapshot.atr * InpAtrStopMult;
-   double trendTargetDistance = snapshot.atr * InpAtrTargetMult;
+   bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
+   double stopDistance  = micro_scalp ? snapshot.atr * InpMicroScalpStopAtr   : snapshot.atr * InpAtrStopMult;
+   double trendTargetDistance = micro_scalp ? snapshot.atr * InpMicroScalpTargetAtr : snapshot.atr * InpAtrTargetMult;
    double stop = 0.0;
    double target = 0.0;
 
-   if(signal.structure_breakout)
+   if(micro_scalp)
+     {
+      //--- cost-aware gate: when the spread consumes too much of the stop distance,
+      //--- transaction costs dominate the expectancy before the market even moves
+      double spread = tick.ask - tick.bid;
+      if(stopDistance <= 0.0)
+         return false;
+      if(InpMicroScalpSpreadMaxFrac > 0.0 && spread > stopDistance * InpMicroScalpSpreadMaxFrac)
+        {
+         PrintFormat("[SKIP] %s micro-scalp spread %.5f exceeds %.0f%% of stop distance %.5f",
+                     g_symbols[index], spread, InpMicroScalpSpreadMaxFrac * 100.0, stopDistance);
+         return false;
+        }
+      if(type == ORDER_TYPE_BUY)
+        {
+         stop   = entry - stopDistance;
+         target = entry + trendTargetDistance;
+        }
+      else
+        {
+         stop   = entry + stopDistance;
+         target = entry - trendTargetDistance;
+        }
+     }
+   else if(signal.structure_breakout)
      {
       stop = signal.structure_stop;
       double structuralDistance = type == ORDER_TYPE_BUY ? entry - stop : stop - entry;
@@ -1039,7 +1129,7 @@ void ManageSessionRisk(const int index, const MMControl &control)
    string mode = EffectiveStrategyMode(control);
    bool intraday = g_active_timeframe == PERIOD_M1 || g_active_timeframe == PERIOD_M5 ||
                    g_active_timeframe == PERIOD_M15 || g_active_timeframe == PERIOD_M30;
-   bool flatten = mode == "scalp" || (mode == "adaptive" && intraday);
+   bool flatten = mode == "scalp" || mode == "micro-scalp" || (mode == "adaptive" && intraday);
    if(!flatten || InpScalpFlattenBeforeEndMinutes <= 0)
       return;
    if(g_traders[index].Count() == 0)
@@ -1053,10 +1143,13 @@ void ManageSessionRisk(const int index, const MMControl &control)
 void ManageTimeExits(const int index, const MMControl &control)
   {
    int max_hours = EffectiveMaxPositionHoldHours(control);
-   if(max_hours <= 0)
+   bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
+   if(max_hours <= 0 && !(micro_scalp && InpMicroScalpMaxHoldMinutes > 0))
       return;
    string symbol = g_symbols[index];
-   datetime cutoff = TimeCurrent() - max_hours * 3600;
+   datetime cutoff = max_hours > 0 ? TimeCurrent() - max_hours * 3600 : 0;
+   datetime scalp_cutoff = (micro_scalp && InpMicroScalpMaxHoldMinutes > 0)
+                           ? TimeCurrent() - InpMicroScalpMaxHoldMinutes * 60 : 0;
    for(int i = PositionsTotal() - 1; i >= 0; i--)
      {
       ulong ticket = PositionGetTicket(i);
@@ -1064,10 +1157,15 @@ void ManageTimeExits(const int index, const MMControl &control)
          continue;
       if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != symbol)
          continue;
-      if((datetime)PositionGetInteger(POSITION_TIME) <= cutoff)
+      datetime opened = (datetime)PositionGetInteger(POSITION_TIME);
+      bool max_hours_hit = cutoff > 0 && opened <= cutoff;
+      bool scalp_hit = scalp_cutoff > 0 && opened <= scalp_cutoff;
+      if(max_hours_hit || scalp_hit)
         {
-         PrintFormat("[EXIT] %s maximum holding period reached for #%I64u", symbol, ticket);
-         g_traders[index].CloseAll("maximum holding period");
+         PrintFormat("[EXIT] %s %s for #%I64u", symbol,
+                     scalp_hit ? "micro-scalp maximum holding minutes reached" : "maximum holding period reached",
+                     ticket);
+         g_traders[index].CloseAll(scalp_hit ? "micro-scalp time exit" : "maximum holding period");
          break;
         }
      }
@@ -1107,6 +1205,7 @@ bool CatastrophicOverrideActive(const MMControl &control)
 //+------------------------------------------------------------------+
 bool EnforceGuards(const MMControl &control)
   {
+   ApplyGuardCalibration(control);
    g_guard.Update();
    if(InpCatastrophicEquityFloorPercent > 0.0 && !g_catastrophic_halted)
      {
@@ -1389,9 +1488,12 @@ int OnInit()
       Print("[INIT] InpMaxPositionHoldHours must be between 1 and 4320 (6 months)");
       return INIT_PARAMETERS_INCORRECT;
      }
+   if(InpMicroScalpStopAtr <= 0.0 || InpMicroScalpTargetAtr <= 0.0 || InpMicroScalpMaxHoldMinutes < 0
+      || InpMicroScalpSpreadMaxFrac < 0.0 || InpMicroScalpSpreadMaxFrac > 1.0)
+      return INIT_PARAMETERS_INCORRECT;
    if(!ValidStrategyMode(InpStrategyMode) || InpScalpFlattenBeforeEndMinutes < 0 || InpScalpFlattenBeforeEndMinutes > 120)
      {
-      Print("[INIT] Strategy mode must be adaptive, scalp, or swing; scalp flatten must be 0..120 minutes");
+      Print("[INIT] Strategy mode must be adaptive, scalp, swing, or micro-scalp; scalp flatten must be 0..120 minutes");
       return INIT_PARAMETERS_INCORRECT;
      }
 
@@ -1413,6 +1515,39 @@ int OnInit()
 
    g_active_timeframe = InpTimeframe;
    ConfigureSymbols(InpSymbols, InpTimeframe);
+   //--- small-account suitability ground truth: what the minimum volume alone would
+   //--- risk across the configured stop distance, as a share of the account balance
+   for(int s = 0; s < g_symbol_count; s++)
+     {
+      string sym = g_symbols[s];
+      double vmin = SymbolInfoDouble(sym, SYMBOL_VOLUME_MIN);
+      double step = SymbolInfoDouble(sym, SYMBOL_VOLUME_STEP);
+      double contract = SymbolInfoDouble(sym, SYMBOL_TRADE_CONTRACT_SIZE);
+      double tick_value = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_VALUE);
+      double tick_size = SymbolInfoDouble(sym, SYMBOL_TRADE_TICK_SIZE);
+      MqlTick t;
+      if(vmin <= 0.0 || !SymbolInfoTick(sym, t) || t.ask <= 0.0)
+         continue;
+      double atr_value = 0.0;
+      int atr_handle = iATR(sym, InpTimeframe, 14);
+      if(atr_handle != INVALID_HANDLE)
+        {
+         double buf[];
+         if(CopyBuffer(atr_handle, 0, 1, 1, buf) == 1)
+            atr_value = buf[0];
+         IndicatorRelease(atr_handle);
+        }
+      double stop_dist = atr_value > 0.0 ? atr_value * InpAtrStopMult : 0.0;
+      double scalp_dist = atr_value > 0.0 ? atr_value * InpMicroScalpStopAtr : 0.0;
+      double profit_std = 0.0, profit_scalp = 0.0;
+      bool ok_std = stop_dist > 0.0 && OrderCalcProfit(ORDER_TYPE_BUY, sym, vmin, t.ask, t.ask - stop_dist, profit_std);
+      bool ok_scalp = scalp_dist > 0.0 && OrderCalcProfit(ORDER_TYPE_BUY, sym, vmin, t.ask, t.ask - scalp_dist, profit_scalp);
+      if(ok_std)
+         PrintFormat("[INIT] %s suitability | contract %.0f | tick value %.4f / tick %.5f | min vol %.2f step %.2f | min-volume risk: standard stop $%.2f (%.1f%% of balance) | micro-scalp stop $%.2f (%.1f%%)",
+                     sym, contract, tick_value, tick_size, vmin, step,
+                     -profit_std, balance > 0.0 ? -profit_std / balance * 100.0 : 0.0,
+                     ok_scalp ? -profit_scalp : 0.0, balance > 0.0 && ok_scalp ? -profit_scalp / balance * 100.0 : 0.0);
+     }
    if(!EventSetTimer(MathMax(1, InpTimerSeconds)))
       Print("[INIT] Timer unavailable; control and multi-symbol evaluation depend on chart ticks");
    PrintFormat("[INIT] Money More EA initialized | symbols %d | timeframe %s | trading fallback %s | daily guard %.2f | max guard %.2f",

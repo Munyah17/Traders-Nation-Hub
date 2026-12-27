@@ -30,6 +30,8 @@ const emptyBot = {
   max_risk_percent: 0.5,
   max_daily_loss_percent: 2,
   max_drawdown_percent: 6,
+  float_shield_percent: 1.5,
+  micro_scalp_ack: false,
   max_positions: 2,
   max_spread_points: 350,
   max_position_hold_hours: 4320,
@@ -38,7 +40,7 @@ const emptyBot = {
 const navigation = [
   { id: 'overview', label: 'Overview', hint: 'System state' },
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
-  { id: 'trades', label: 'Trades Analytics', hint: 'MT5 trade history' },
+  { id: 'trades', label: 'Trades', hint: 'Results & money' },
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
@@ -62,8 +64,8 @@ const pageCopy = {
   },
   trades: {
     eyebrow: 'Trade History',
-    title: 'Trades Analytics',
-    description: 'Real account positions, deals, balance progression, and profit attribution reported by the expert advisor.',
+    title: 'Trade Report',
+    description: 'Trades taken, their results, and the money won, lost, or spent on trading costs.',
   },
   accounts: {
     eyebrow: 'Infrastructure',
@@ -906,6 +908,8 @@ function App() {
         max_risk_percent: Number(botForm.max_risk_percent),
         max_daily_loss_percent: Number(botForm.max_daily_loss_percent),
         max_drawdown_percent: Number(botForm.max_drawdown_percent),
+        float_shield_percent: Number(botForm.float_shield_percent),
+        micro_scalp_ack: Boolean(botForm.micro_scalp_ack),
         max_positions: Number(botForm.max_positions),
         max_spread_points: Number(botForm.max_spread_points),
         max_position_hold_hours: Number(botForm.max_position_hold_hours),
@@ -1105,25 +1109,25 @@ function App() {
     : 'Validation has not completed yet.'
   const activeEventApprovals = eventApprovals.filter((approval) => approval.approved && !approval.revoked_at)
   const selectedEvent = selectedVolatileEvent()
-  const reportById = new Map(testerReports.map((report) => [report.id, report]))
-  const scalpPositiveWindow = reportById.get('scalp_flatten_20260501_20260624')
-  const scalpValidation = reportById.get('scalp_flatten_validate_20261201_20261220') || reportById.get('be_validate_on1p2_20261201_20261220')
-  const breakEvenValidationOn = reportById.get('be_validate_on1p2_20261201_20261220')
-  const breakEvenValidationOff = reportById.get('be_validate_off_20261201_20261220')
-  const h2SwingValidation = reportById.get('swing_h2_7d_validate_20261201_20261220')
-  const maxHoldValidation = reportById.get('maxhold_1h_validation_20261204')
-  const validationEvidence = [
-    { label: 'M15 scalp positive window', report: scalpPositiveWindow, note: 'Promising positive window, but not enough by itself.' },
-    { label: 'M15 scalp December validation', report: scalpValidation, note: 'Out-of-sample validation remained negative.' },
-    { label: 'H2 swing December validation', report: h2SwingValidation, note: 'Native H2 execution verified, but the sample is small and negative.' },
-    { label: 'Maximum-hold mechanical validation', report: maxHoldValidation, note: 'Confirms time exits mechanically; not profitability evidence.' },
-  ].filter((item) => item.report)
-  const breakEvenLossReduction = breakEvenValidationOn && breakEvenValidationOff
-    ? numericValue(breakEvenValidationOn.net_profit) - numericValue(breakEvenValidationOff.net_profit)
-    : null
-  const validationHasEdge = numericValue(scalpValidation?.net_profit) > 0
-    && numericValue(scalpValidation?.profit_factor) >= 1.1
-    && numericValue(scalpValidation?.total_trades) >= 50
+  const tradeRoundTrips = Array.isArray(tradesLive?.round_trips) ? tradesLive.round_trips : []
+  const livePositions = Array.isArray(tradesLive?.positions) ? tradesLive.positions : []
+  const livePositionByTicket = new Map(livePositions.map((position) => [String(position.ticket), position]))
+  const tradeRows = tradeRoundTrips.map((trip) => {
+    const livePosition = livePositionByTicket.get(String(trip.position_id))
+    const openResult = livePosition
+      ? (numericValue(livePosition.profit) ?? 0) + (numericValue(livePosition.swap) ?? 0) + (numericValue(trip.commission) ?? 0)
+      : null
+    return {
+      ...trip,
+      result: trip.closed ? numericValue(trip.profit) : openResult,
+    }
+  }).sort((a, b) => String(b.open_time || '').localeCompare(String(a.open_time || '')))
+  const closedTradeCount = numericValue(tradesLive?.analytics?.closed_trades) ?? 0
+  const winningTradeCount = numericValue(tradesLive?.analytics?.winners) ?? 0
+  const losingTradeCount = numericValue(tradesLive?.analytics?.losers) ?? 0
+  const totalTradeCommission = tradeRoundTrips.reduce((total, trip) => total + (numericValue(trip.commission) ?? 0), 0)
+  const totalTradeSwap = tradeRoundTrips.reduce((total, trip) => total + (numericValue(trip.swap) ?? 0), 0)
+  const tradeCostImpact = totalTradeCommission + totalTradeSwap
   const eventGateReports = testerReports
     .filter((report) => report.id.startsWith('event_gate') || report.id.startsWith('event_nfp'))
     .sort((a, b) => a.id.localeCompare(b.id))
@@ -1131,13 +1135,6 @@ function App() {
   const bestEventGateReport = eventGateReports.reduce((best, report) => (
     numericValue(report.net_profit) !== null && numericValue(report.net_profit) > (numericValue(best?.net_profit) ?? -Infinity) ? report : best
   ), null)
-  const validationChecks = [
-    { label: 'Holding-horizon presets', passed: horizonPresets.length > 0, detail: `${horizonPresets.length || 0} scalp/swing presets available` },
-    { label: 'Native H2 execution evidence', passed: Boolean(h2SwingValidation), detail: h2SwingValidation ? 'PERIOD_H2 report exists' : 'No H2 report found' },
-    { label: 'Maximum-hold exit evidence', passed: Boolean(maxHoldValidation), detail: maxHoldValidation ? 'Time-exit report exists' : 'No maximum-hold report found' },
-    { label: 'Break-even comparison evidence', passed: Boolean(breakEvenValidationOn && breakEvenValidationOff), detail: breakEvenLossReduction !== null ? `Loss changed by ${formatSignedAccountMoney(breakEvenLossReduction)} versus disabled` : 'Comparison reports unavailable' },
-    { label: 'Dependable profit edge', passed: validationHasEdge, detail: validationHasEdge ? 'Validation passed minimum evidence threshold' : 'Not demonstrated; do not treat as live-money ready' },
-  ]
 
   return (
     <div className="shell">
@@ -1416,20 +1413,31 @@ function App() {
                 <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
               </div>
               <div className="form-row">
-                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option></select></Field>
+                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period. Micro-scalp is the small-account guerrilla mode: tight ATR stops, fast targets, forced time exits, cost-aware spread gates — and it permits risk levels that can destroy a small account in a handful of losses."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option><option value="micro-scalp">Micro-scalp (small accounts)</option></select></Field>
               </div>
               <div className="form-row">
-                <Field label="Risk per Trade %"><input name="risk-per-trade" type="number" step="0.1" min="0.1" max="2" inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
+                <Field label="Risk per Trade %" hint={botForm.strategy_mode === 'micro-scalp' ? 'Micro-scalp permits up to 30% per trade. That is the point of the mode — and the danger.' : 'Hard ceiling 5% outside micro-scalp mode.'}><input name="risk-per-trade" type="number" step="0.1" min="0.1" max={botForm.strategy_mode === 'micro-scalp' ? '30' : '5'} inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
                 <Field label="Max Spread Points"><input name="max-spread" type="number" inputMode="numeric" autoComplete="off" value={botForm.max_spread_points} onChange={(e) => setBotForm({ ...botForm, max_spread_points: e.target.value })} /></Field>
               </div>
               <div className="form-row">
                 <Field label="Daily Loss %"><input name="daily-loss" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_daily_loss_percent} onChange={(e) => setBotForm({ ...botForm, max_daily_loss_percent: e.target.value })} /></Field>
                 <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
+                <Field label="Float Shield %" hint="Blocks new entries while floating loss exceeds this share of the balance. On micro accounts the default 1.5% can be a few cents — calibrate deliberately."><input name="float-shield" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.float_shield_percent} onChange={(e) => setBotForm({ ...botForm, float_shield_percent: e.target.value })} /></Field>
               </div>
               <div className="form-row">
                 <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; time exits cannot be disabled."><input name="max-hold-hours" type="number" min="1" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, max_position_hold_hours: e.target.value }) }} /></Field>
               </div>
-              <button type="submit" className="primary" disabled={busy === 'create-bot'}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
+              {botForm.strategy_mode === 'micro-scalp' && (
+                <div className="micro-scalp-warning" role="alert">
+                  <strong>Micro-scalp ruin math — read before enabling.</strong>
+                  <p>At 30% risk per trade: 3 consecutive losses cost 66% of the account, 5 losses cost 83%. At 10% risk: 3 losses cost 27%. Losing streaks of 10+ are normal in scalping even with a genuine edge — out-of-sample testing on real XAUUSD data produced a 15-trade losing streak with a profitable system. This mode is for disposable working capital only, on micro-contract symbols (XAUUSDmicro, forex micro), never rent money.</p>
+                  <label className="ack-row">
+                    <input type="checkbox" checked={Boolean(botForm.micro_scalp_ack)} onChange={(e) => setBotForm({ ...botForm, micro_scalp_ack: e.target.checked })} />
+                    <span>I understand micro-scalp can lose most or all of this account, and I accept that risk explicitly.</span>
+                  </label>
+                </div>
+              )}
+              <button type="submit" className="primary" disabled={busy === 'create-bot' || (botForm.strategy_mode === 'micro-scalp' && !botForm.micro_scalp_ack)}>{busy === 'create-bot' ? 'Creating…' : 'Create Bot'}</button>
             </form>
           </section>
         )}
@@ -2000,260 +2008,64 @@ function App() {
         )}
 
         {tab === 'trades' && (
-          <section className="page-grid" aria-label="Trades analytics">
-            <section className="panel wide">
-              <div className="panel-header">
-                <div>
-                  <h2>Strategy Validation & Profitability</h2>
-                  <p>Tester evidence for whether the engine is ready to pursue live profits.</p>
-                </div>
-                <Pill tone={validationHasEdge ? 'good' : 'warn'}>{validationHasEdge ? 'Evidence threshold met' : 'Edge unproven'}</Pill>
-              </div>
-              <p><strong>Current verdict:</strong> {validationHasEdge ? 'The minimum validation threshold was met, but demo forward testing is still required before live money.' : 'Do not treat the strategy as a dependable money-making edge yet. Positive windows exist, but out-of-sample validation is still negative or too small.'}</p>
-              <div className="stats-grid">
-                <Card title="M15 scalp positive window" value={formatSignedAccountMoney(scalpPositiveWindow?.net_profit)} detail={`PF ${scalpPositiveWindow?.profit_factor ?? '—'} · ${scalpPositiveWindow?.total_trades ?? '—'} trades`} tone={signedTone(scalpPositiveWindow?.net_profit)} />
-                <Card title="M15 December validation" value={formatSignedAccountMoney(scalpValidation?.net_profit)} detail={`PF ${scalpValidation?.profit_factor ?? '—'} · ${scalpValidation?.total_trades ?? '—'} trades`} tone={signedTone(scalpValidation?.net_profit)} />
-                <Card title="H2 swing validation" value={formatSignedAccountMoney(h2SwingValidation?.net_profit)} detail={`PF ${h2SwingValidation?.profit_factor ?? '—'} · ${h2SwingValidation?.total_trades ?? '—'} trades`} tone={signedTone(h2SwingValidation?.net_profit)} />
-                <Card title="Break-even protection effect" value={formatSignedAccountMoney(breakEvenLossReduction)} detail="December loss change versus break-even disabled" tone={signedTone(breakEvenLossReduction)} />
-              </div>
-              {validationEvidence.length ? (
-                <div className="table-wrap">
-                  <table>
-                    <caption>Key Strategy Tester evidence used for the profitability verdict</caption>
-                    <thead>
-                      <tr><th scope="col">Evidence</th><th scope="col">Window</th><th scope="col">Net Profit</th><th scope="col">Profit Factor</th><th scope="col">Win Rate</th><th scope="col">Trades</th><th scope="col">Interpretation</th></tr>
-                    </thead>
-                    <tbody>
-                      {validationEvidence.map(({ label, report, note }) => (
-                        <tr key={report.id}>
-                          <td><strong>{label}</strong><br /><small translate="no">{report.symbol} {report.timeframe}</small></td>
-                          <td translate="no">{report.date_from} → {report.date_to}</td>
-                          <td className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
-                          <td>{report.profit_factor ?? '—'}</td>
-                          <td>{report.win_rate != null ? `${report.win_rate}%` : '—'}</td>
-                          <td>{report.total_trades ?? '—'}</td>
-                          <td>{note}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : <EmptyState title="No validation reports found">Run Strategy Tester validation before drawing profitability conclusions.</EmptyState>}
-              <div className="table-wrap">
-                <table>
-                  <caption>Implementation and mechanics checks visible from the current backend and report artifacts</caption>
-                  <thead>
-                    <tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Evidence</th></tr>
-                  </thead>
-                  <tbody>
-                    {validationChecks.map((check) => (
-                      <tr key={check.label}>
-                        <td>{check.label}</td>
-                        <td><Pill tone={check.passed ? 'good' : 'warn'}>{check.passed ? 'Passed' : 'Not proven'}</Pill></td>
-                        <td>{check.detail}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </section>
-
+          <section className="page-grid" aria-label="Trades report">
             {!tradesLive?.available ? (
               <section className="panel wide">
                 <div className="panel-header">
                   <div>
-                    <h2>Trades Analytics</h2>
-                    <p>Real account trade history reported by the expert advisor.</p>
+                    <h2>Trade Results</h2>
+                    <p>Trades taken and their money results.</p>
                   </div>
                   <Pill tone="muted">Waiting</Pill>
                 </div>
                 <EmptyState title="No trade data reported yet">
-                  {tradesLive?.message || 'The backend has not received a trades report. Start MetaTrader 5 with the MoneyMoreAutonomousEA attached to a chart; the EA reads the account deal and position history and reports it here within seconds, including trades opened before the EA started.'}
+                  {tradesLive?.message || 'Start MetaTrader 5 with the MoneyMoreAutonomousEA attached to a chart. The account trade report will appear here within seconds.'}
                 </EmptyState>
               </section>
             ) : (
               <>
-                <div className="stats-grid">
-                  <Card title="Equity" value={formatAccountMoney(tradesLive.equity)} detail={`Balance ${formatAccountMoney(tradesLive.balance)} · ${tradesLive.currency || 'account currency'}`} tone="neutral" />
-                  <Card title="Floating P&L" value={formatSignedAccountMoney(tradesLive.floating_profit)} detail={`${(tradesLive.positions || []).length} open ${(tradesLive.positions || []).length === 1 ? 'position' : 'positions'}`} tone={signedTone(tradesLive.floating_profit)} />
-                  <Card title="Net Profit (closed)" value={formatSignedAccountMoney(tradesLive.analytics?.net_profit)} detail={`${tradesLive.analytics?.closed_trades ?? 0} closed trades · profit factor ${tradesLive.analytics?.profit_factor ?? '—'}`} tone={signedTone(tradesLive.analytics?.net_profit)} />
-                  <Card title="Win Rate" value={tradesLive.analytics?.win_rate === null || tradesLive.analytics?.win_rate === undefined ? '—' : `${tradesLive.analytics.win_rate}%`} detail={`${tradesLive.analytics?.winners ?? 0} winners · ${tradesLive.analytics?.losers ?? 0} losers`} tone={tradesLive.analytics?.win_rate >= 50 ? 'good' : 'neutral'} />
-                  <Card title="Best Trade" value={formatSignedAccountMoney(tradesLive.analytics?.best_trade)} detail="largest single closed profit" tone="good" />
-                  <Card title="Worst Trade" value={formatSignedAccountMoney(tradesLive.analytics?.worst_trade)} detail="largest single closed loss" tone={tradesLive.analytics?.worst_trade < 0 ? 'bad' : 'neutral'} />
+                <div className="stats-grid" role="group" aria-label="Money summary">
+                  <Card title="Net Profit" value={formatSignedAccountMoney(tradesLive.analytics?.net_profit)} detail={`${closedTradeCount} closed · ${winningTradeCount} winners · ${losingTradeCount} losers`} tone={signedTone(tradesLive.analytics?.net_profit)} />
+                  <Card title="Money Won" value={formatSignedAccountMoney(tradesLive.analytics?.gross_profit)} detail={`${winningTradeCount} winning closed trades`} tone={signedTone(tradesLive.analytics?.gross_profit)} />
+                  <Card title="Money Lost" value={formatSignedAccountMoney(tradesLive.analytics?.gross_loss)} detail={`${losingTradeCount} losing closed trades`} tone={signedTone(tradesLive.analytics?.gross_loss)} />
+                  <Card title="Cost Impact" value={formatSignedAccountMoney(tradeCostImpact)} detail={`commission ${formatSignedAccountMoney(totalTradeCommission)} · swap ${formatSignedAccountMoney(totalTradeSwap)}`} tone={signedTone(tradeCostImpact)} />
                 </div>
 
                 <section className="panel wide">
                   <div className="panel-header">
                     <div>
-                      <h2>Balance Progression</h2>
-                      <p>Running balance reconstructed from every deal in the account history, exactly as the terminal records it.</p>
+                      <h2>Trade Results</h2>
+                      <p>Round-trip trades reported by the expert advisor, most recent first. Open results are live floating profit when available.</p>
                     </div>
-                    <Pill tone={tradesLive.fresh ? 'good' : 'warn'}>{tradesLive.fresh ? `live · account ${tradesLive.account}` : `stale report · account ${tradesLive.account ?? 'unknown'}`}</Pill>
+                    <Pill tone={tradesLive.fresh ? 'good' : 'warn'}>{tradesLive.fresh ? 'Live report' : 'Stale report'}</Pill>
                   </div>
-                  {(tradesLive.balance_progression || []).length > 1 ? (
-                    <EquityChart series={tradesLive.balance_progression.map((point) => ({ timestamp: point.time, equity: point.balance }))} />
-                  ) : (
-                    <EmptyState title="Not enough deal history">At least two deals are required before the balance progression can be drawn.</EmptyState>
-                  )}
-                </section>
-
-                <section className="panel wide">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Open Positions</h2>
-                      <p>Positions currently open in the terminal, with live floating profit.</p>
-                    </div>
-                    <Pill>{(tradesLive.positions || []).length}</Pill>
-                  </div>
-                  {(tradesLive.positions || []).length ? (
-                    <div className="table-wrap">
+                  {tradeRows.length ? (
+                    <div className="table-wrap deals-scroll" tabIndex={0} role="region" aria-label="Trade results table">
                       <table>
-                        <caption>Open positions as reported by the expert advisor</caption>
+                        <caption>Trades taken, their costs, and their profit or loss in account currency</caption>
                         <thead>
-                          <tr><th scope="col">Ticket</th><th scope="col">Symbol</th><th scope="col">Type</th><th scope="col">Volume</th><th scope="col">Open Time</th><th scope="col">Open Price</th><th scope="col">Current Price</th><th scope="col">S/L</th><th scope="col">T/P</th><th scope="col">Profit</th></tr>
+                          <tr><th scope="col">Trade</th><th scope="col">Direction</th><th scope="col">Volume</th><th scope="col">Opened</th><th scope="col">Closed</th><th scope="col">Costs</th><th scope="col">Result</th></tr>
                         </thead>
                         <tbody>
-                          {tradesLive.positions.map((position) => (
-                            <tr key={position.ticket}>
-                              <td translate="no">{position.ticket}</td>
-                              <td><strong translate="no">{position.symbol}</strong></td>
-                              <td><Pill tone={position.type === 'buy' ? 'good' : 'bad'}>{position.type}</Pill></td>
-                              <td>{position.volume}</td>
-                              <td translate="no">{position.open_time}</td>
-                              <td translate="no">{position.open_price}</td>
-                              <td translate="no">{position.current_price}</td>
-                              <td translate="no">{position.sl || '—'}</td>
-                              <td translate="no">{position.tp || '—'}</td>
-                              <td className={position.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(position.profit)}</td>
-                            </tr>
-                          ))}
+                          {tradeRows.map((trade) => {
+                            const result = numericValue(trade.result)
+                            const cost = (numericValue(trade.commission) ?? 0) + (numericValue(trade.swap) ?? 0)
+                            return (
+                              <tr key={trade.position_id}>
+                                <td><strong translate="no">{trade.symbol}</strong><small translate="no">#{trade.position_id}</small></td>
+                                <td><Pill tone={trade.direction === 'buy' ? 'good' : 'bad'}>{trade.direction}</Pill></td>
+                                <td>{trade.volume}</td>
+                                <td><strong translate="no">{trade.open_time}</strong><small translate="no">@ {trade.open_price ?? '—'}</small></td>
+                                <td>{trade.closed ? <><strong translate="no">{trade.close_time}</strong><small translate="no">@ {trade.close_price ?? '—'}</small></> : <Pill tone="muted">Open</Pill>}</td>
+                                <td className={cost < 0 ? 'profit-negative' : cost > 0 ? 'profit-positive' : undefined}>{formatSignedAccountMoney(cost)}</td>
+                                <td className={result === null ? undefined : result >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(result)}</td>
+                              </tr>
+                            )
+                          })}
                         </tbody>
                       </table>
                     </div>
-                  ) : <EmptyState title="No open positions">The account has no open positions at the time of the last report.</EmptyState>}
-                </section>
-
-                <section className="panel wide">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Closed Trades</h2>
-                      <p>Round-trip positions reconstructed from deal history: entry deal paired with its closing deal.</p>
-                    </div>
-                    <Pill>{(tradesLive.round_trips || []).filter((trip) => trip.closed).length}</Pill>
-                  </div>
-                  {(tradesLive.round_trips || []).some((trip) => trip.closed) ? (
-                    <div className="table-wrap deals-scroll">
-                      <table>
-                        <caption>Closed round-trip trades in chronological order</caption>
-                        <thead>
-                          <tr><th scope="col">Position</th><th scope="col">Symbol</th><th scope="col">Direction</th><th scope="col">Volume</th><th scope="col">Open Time</th><th scope="col">Open Price</th><th scope="col">Close Time</th><th scope="col">Close Price</th><th scope="col">Swap</th><th scope="col">Commission</th><th scope="col">Profit</th></tr>
-                        </thead>
-                        <tbody>
-                          {tradesLive.round_trips.filter((trip) => trip.closed).map((trip) => (
-                            <tr key={trip.position_id}>
-                              <td translate="no">{trip.position_id}</td>
-                              <td><strong translate="no">{trip.symbol}</strong></td>
-                              <td><Pill tone={trip.direction === 'buy' ? 'good' : 'bad'}>{trip.direction}</Pill></td>
-                              <td>{trip.volume}</td>
-                              <td translate="no">{trip.open_time}</td>
-                              <td translate="no">{trip.open_price}</td>
-                              <td translate="no">{trip.close_time}</td>
-                              <td translate="no">{trip.close_price}</td>
-                              <td>{formatSignedAccountMoney(trip.swap)}</td>
-                              <td>{formatSignedAccountMoney(trip.commission)}</td>
-                              <td className={trip.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(trip.profit)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : <EmptyState title="No closed trades yet">Closed positions will appear here once deals with matching entry and exit records exist in the account history.</EmptyState>}
-                </section>
-
-                <section className="panel">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Profit by Symbol</h2>
-                      <p>Closed-trade profit attribution per instrument.</p>
-                    </div>
-                    <Pill>{(tradesLive.analytics?.by_symbol || []).length}</Pill>
-                  </div>
-                  {(tradesLive.analytics?.by_symbol || []).length ? (
-                    <div className="table-wrap">
-                      <table>
-                        <caption>Closed profit and win count per symbol</caption>
-                        <thead>
-                          <tr><th scope="col">Symbol</th><th scope="col">Trades</th><th scope="col">Wins</th><th scope="col">Net Profit</th></tr>
-                        </thead>
-                        <tbody>
-                          {tradesLive.analytics.by_symbol.map((row) => (
-                            <tr key={row.symbol}>
-                              <td><strong translate="no">{row.symbol}</strong></td>
-                              <td>{row.trades}</td>
-                              <td>{row.wins}</td>
-                              <td className={row.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(row.profit)}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : <EmptyState title="No symbol attribution yet">Requires at least one closed trade.</EmptyState>}
-                </section>
-
-                <section className="panel">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Report Provenance</h2>
-                      <p>Where this data comes from and how current it is.</p>
-                    </div>
-                    <Pill tone={tradesLive.fresh ? 'good' : 'warn'}>{tradesLive.fresh ? 'Fresh' : 'Stale'}</Pill>
-                  </div>
-                  <dl className="kv">
-                    <div><dt>Account</dt><dd translate="no">{tradesLive.account ?? '—'}</dd></div>
-                    <div><dt>Server</dt><dd translate="no">{tradesLive.server || '—'}</dd></div>
-                    <div><dt>Report time</dt><dd translate="no">{tradesLive.timestamp || '—'}</dd></div>
-                    <div><dt>Report age</dt><dd>{tradesLive.age_seconds != null ? `${Math.round(tradesLive.age_seconds)}s` : '—'}</dd></div>
-                    <div><dt>Deals ingested</dt><dd>{(tradesLive.deals || []).length}</dd></div>
-                    <div><dt>Margin level</dt><dd>{tradesLive.margin_level != null ? `${tradesLive.margin_level}%` : '—'}</dd></div>
-                  </dl>
-                </section>
-
-                <section className="panel wide">
-                  <div className="panel-header">
-                    <div>
-                      <h2>Deal History</h2>
-                      <p>Every deal in the account history exactly as MetaTrader 5 records it — the raw entries behind the tables above.</p>
-                    </div>
-                    <Pill>{(tradesLive.deals || []).length}</Pill>
-                  </div>
-                  {(tradesLive.deals || []).length ? (
-                    <div className="table-wrap deals-scroll">
-                      <table>
-                        <caption>Complete account deal history in terminal server time</caption>
-                        <thead>
-                          <tr><th scope="col">Time</th><th scope="col">Ticket</th><th scope="col">Position</th><th scope="col">Symbol</th><th scope="col">Type</th><th scope="col">Direction</th><th scope="col">Volume</th><th scope="col">Price</th><th scope="col">Swap</th><th scope="col">Commission</th><th scope="col">Profit</th><th scope="col">Comment</th></tr>
-                        </thead>
-                        <tbody>
-                          {[...tradesLive.deals].reverse().map((deal) => (
-                            <tr key={deal.ticket}>
-                              <td translate="no">{deal.time}</td>
-                              <td translate="no">{deal.ticket}</td>
-                              <td translate="no">{deal.position_id || '—'}</td>
-                              <td translate="no">{deal.symbol || '—'}</td>
-                              <td><Pill tone={deal.type === 'buy' ? 'good' : deal.type === 'sell' ? 'bad' : 'neutral'}>{deal.type}</Pill></td>
-                              <td>{deal.entry || '—'}</td>
-                              <td>{deal.volume || '—'}</td>
-                              <td translate="no">{deal.price || '—'}</td>
-                              <td>{formatSignedAccountMoney(deal.swap)}</td>
-                              <td>{formatSignedAccountMoney(deal.commission)}</td>
-                              <td className={deal.profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(deal.profit)}</td>
-                              <td translate="no">{deal.comment || '—'}</td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  ) : <EmptyState title="No deals in report">The EA report contains no deal entries.</EmptyState>}
+                  ) : <EmptyState title="No trades reported">Trades will appear here after the account has opened or closed positions in the reported history.</EmptyState>}
                 </section>
               </>
             )}

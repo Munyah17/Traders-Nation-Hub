@@ -45,6 +45,8 @@ class BotIn(BaseModel):
     max_risk_percent: float = 0.5
     max_daily_loss_percent: float = 2.0
     max_drawdown_percent: float = 6.0
+    float_shield_percent: float = 1.5
+    micro_scalp_ack: bool = False
     max_positions: int = 2
     max_spread_points: int = 350
     max_position_hold_hours: int = 4320
@@ -67,6 +69,8 @@ class BotPatch(BaseModel):
     max_risk_percent: float | None = None
     max_daily_loss_percent: float | None = None
     max_drawdown_percent: float | None = None
+    float_shield_percent: float | None = None
+    micro_scalp_ack: bool | None = None
     max_positions: int | None = None
     max_spread_points: int | None = None
     max_position_hold_hours: int | None = None

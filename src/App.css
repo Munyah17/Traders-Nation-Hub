@@ -1442,7 +1442,32 @@ summary:hover {
   }
 
   .refresh-meta {
-    white-space: normal;
+    order: 1;
+    flex: 0 1 calc(100% - 48px);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .theme-toggle {
+    order: 2;
+    flex: 0 0 38px;
+    width: 38px;
+    min-width: 38px;
+    padding: 8px;
+  }
+
+  .theme-toggle-label {
+    display: none;
+  }
+
+  .topbar-actions > button:not(.theme-toggle) {
+    order: 3;
+    flex: 1 1 0;
+    min-width: 0;
+    padding-right: 8px;
+    padding-left: 8px;
   }
 
   .stats-grid,
@@ -1521,4 +1546,36 @@ summary:hover {
 .profit-negative {
   color: var(--loss);
   font-variant-numeric: tabular-nums;
+}
+
+.micro-scalp-warning {
+  border: 1px solid rgba(220, 90, 70, 0.55);
+  background: rgba(220, 90, 70, 0.08);
+  border-radius: 8px;
+  padding: 0.85rem 1rem;
+  margin: 0.75rem 0;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+
+.micro-scalp-warning strong {
+  color: #e8857a;
+  display: block;
+  margin-bottom: 0.35rem;
+}
+
+.micro-scalp-warning p {
+  margin: 0 0 0.6rem;
+  opacity: 0.9;
+}
+
+.micro-scalp-warning .ack-row {
+  display: flex;
+  gap: 0.55rem;
+  align-items: flex-start;
+  cursor: pointer;
+}
+
+.micro-scalp-warning .ack-row input {
+  margin-top: 0.2rem;
 }

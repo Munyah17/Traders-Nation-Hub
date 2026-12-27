@@ -499,7 +499,7 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
    else if(key == "event_usd_bias")
       control.event_usd_bias = value;
    else if(key == "event_risk_percent")
-      control.event_risk_percent = MathMax(0.0, MathMin(1.0, StringToDouble(value)));
+      control.event_risk_percent = MathMax(0.0, MathMin(2.0, StringToDouble(value)));
    else if(key == "event_max_spread_points")
       control.event_max_spread_points = (int)MathMax(0, StringToInteger(value));
    else if(key == "event_max_positions")
@@ -993,7 +993,13 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
                budget, snapshot.atr_ratio, control.risk_multiplier * signal.regime_multiplier);
    string order_comment = InpOrderComment;
    if(EventPhase(control) == 2)
-      order_comment = InpOrderComment + "|EV" + StringSubstr(control.event_key, 0, 6);
+     {
+      string event_tag = "|EV" + StringSubstr(control.event_key, 0, 6);
+      int prefix_len = 31 - StringLen(event_tag);
+      if(prefix_len < 0)
+         prefix_len = 0;
+      order_comment = StringSubstr(InpOrderComment, 0, prefix_len) + event_tag;
+     }
    bool opened = g_traders[index].Market(type, lots, stop, target, order_comment);
    if(!opened)
       g_next_entry_allowed[index] = TimeCurrent() + MathMax(1, InpEntryCooldownMinutes) * 60;

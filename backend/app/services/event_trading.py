@@ -239,14 +239,14 @@ def eligible_event_for_bot(bot: dict, event: dict) -> dict | None:
 def event_variant_rank(event: dict) -> int:
     """Prefer the most decision-useful variant when several rows describe one release."""
     title = normalized_title(event.get("title", ""))
-    if "m/m" in title or "mom" in title or "q/q" in title or "qoq" in title:
-        return 4
     if title in {"nonfarm payrolls", "us nonfarm payrolls", "non farm payrolls", "unemployment rate", "fed interest rate decision"}:
+        return 4
+    if "core" in title:
+        return 2
+    if "m/m" in title or "mom" in title or "q/q" in title or "qoq" in title:
         return 4
     if title.startswith("retail sales"):
         return 3
-    if "core" in title:
-        return 2
     if "y/y" in title or "yoy" in title:
         return 1
     return 0
@@ -350,16 +350,20 @@ def market_snapshot(symbol: str) -> dict:
     baseline = sum(ranges[-60:]) / min(60, len(ranges))
     move_4h = closes[-1] - closes[-17] if len(closes) > 17 else 0.0
     volatility_ratio = recent_range / baseline if baseline > 0 else 1.0
+    latest_timestamp = bars[-1]["timestamp"]
+    age_hours = max(0.0, (datetime.now(timezone.utc) - parse_timestamp(latest_timestamp)).total_seconds() / 3600.0)
     return {
         "available": True,
         "source": source,
-        "latest_timestamp": bars[-1]["timestamp"],
+        "latest_timestamp": latest_timestamp,
+        "age_hours": round(age_hours, 1),
+        "stale": age_hours > 80.0,
         "close": closes[-1],
         "move_4h": move_4h,
         "volatility_ratio": volatility_ratio,
         "summary": (
-            f"{canonical} latest stored close {closes[-1]:.5f}; four-hour move {move_4h:+.5f}; "
-            f"recent range is {volatility_ratio:.2f}x its baseline ({source} M15)."
+            f"{canonical} latest stored close {closes[-1]:.5f} from {latest_timestamp} ({age_hours:.1f}h old); "
+            f"four-hour move {move_4h:+.5f}; recent range is {volatility_ratio:.2f}x its baseline ({source} M15)."
         ),
     }
 
@@ -391,7 +395,7 @@ def measure_event_reaction(event: dict, symbol: str) -> dict:
     if len(bars) < 8:
         return {"available": False, "reason": "insufficient stored M15 bars around the release"}
     pre = [bar for bar in bars if parse_timestamp(bar["timestamp"]) < release]
-    post = [bar for bar in bars if release < parse_timestamp(bar["timestamp"]) <= release + timedelta(hours=2)]
+    post = [bar for bar in bars if release <= parse_timestamp(bar["timestamp"]) <= release + timedelta(hours=2)]
     if len(pre) < 2 or len(post) < 4:
         return {"available": False, "reason": "insufficient pre/post-release bars around the release"}
     pre_close = float(pre[-1]["close"])
@@ -526,6 +530,8 @@ def analyze_event(event: dict, symbol: str = "XAUUSD", include_history: bool = T
         "The first tradable signal is delayed until after the release and still requires the EA's normal closed-bar setup, so this is a confirmation mode rather than a spike-chasing mode.",
         "Public calendar data can lag or be revised. If actual/forecast values are missing or the surprise is small, the gate remains neutral.",
     ]
+    if snapshot.get("available") and snapshot.get("stale"):
+        warnings.append(f"Stored market data is approximately {snapshot.get('age_hours')}h old; refresh market ingestion before relying on the snapshot.")
     if history.get("available") and int(history.get("samples") or 0) < 3:
         warnings.append("Historical reaction evidence has fewer than three usable samples; treat it as context, not statistical proof.")
     if not history.get("available"):
@@ -599,7 +605,17 @@ def list_volatile_events(days_back: int = 7, days_forward: int = 45) -> list[dic
         """,
         (start, end),
     )
-    return [item for item in (public_event(event) for event in events) if item]
+    best_variants = {}
+    for event in events:
+        spec = classify_event(event)
+        if not spec:
+            continue
+        key = (event.get("timestamp", ""), spec["type"])
+        rank = event_variant_rank(event)
+        if key not in best_variants or rank > best_variants[key][0]:
+            best_variants[key] = (rank, event)
+    deduped = sorted((item[1] for item in best_variants.values()), key=lambda item: item.get("timestamp", ""))
+    return [item for item in (public_event(event) for event in deduped) if item]
 
 
 MT5_DEAL_TIME_FORMAT = "%Y.%m.%d %H:%M:%S"
@@ -653,7 +669,31 @@ def compute_event_outcomes() -> dict:
         trip["_open_dt"] = parse_mt5_time(trip.get("open_time", ""))
         trip["_comment"] = str(trip.get("comment") or "")
 
-    events_out = []
+    def summarize(group):
+        closed = [t for t in group if t.get("closed")]
+        net = sum(float(t.get("profit") or 0) for t in group)
+        return {
+            "trades": len(group),
+            "closed": len(closed),
+            "net_profit": round(net, 2),
+            "wins": len([t for t in closed if float(t.get("profit") or 0) > 0]),
+            "losses": len([t for t in closed if float(t.get("profit") or 0) < 0]),
+            "entries": [
+                {
+                    "position_id": t["position_id"],
+                    "symbol": t.get("symbol", ""),
+                    "direction": t.get("direction", ""),
+                    "volume": t.get("volume"),
+                    "open_time": t.get("open_time", ""),
+                    "close_time": t.get("close_time", ""),
+                    "profit": t.get("profit"),
+                    "closed": bool(t.get("closed")),
+                }
+                for t in sorted(group, key=lambda item: item.get("open_time", ""))
+            ],
+        }
+
+    contexts = []
     for approval in approvals:
         event = {
             "source": approval.get("event_source", ""),
@@ -662,54 +702,60 @@ def compute_event_outcomes() -> dict:
             "title": approval.get("event_title", ""),
         }
         spec = classify_event(event) or {}
-        windows = event_windows(event)
-        symbol = canonical_symbol(approval.get("symbol", ""))
-        tagged = []
-        inferred = []
-        exact_tag = EVENT_TRADE_TAG + event_control_key(event)[:6]
-        for trip in trips:
-            trip_symbol = canonical_symbol(trip.get("symbol", ""))
+        contexts.append({
+            "approval": approval,
+            "event": event,
+            "spec": spec,
+            "windows": event_windows(event),
+            "symbol": canonical_symbol(approval.get("symbol", "")),
+            "exact_tag": EVENT_TRADE_TAG + event_control_key(event)[:6],
+            "priority": int(spec.get("priority", 0)),
+        })
+    attributed = {index: {"tagged": [], "inferred": []} for index in range(len(contexts))}
+
+    def best_context(indices: list[int]) -> int | None:
+        if not indices:
+            return None
+        return max(indices, key=lambda index: (contexts[index]["priority"], contexts[index]["event"].get("timestamp", "")))
+
+    for trip in trips:
+        trip_symbol = canonical_symbol(trip.get("symbol", ""))
+        exact_indices = []
+        legacy_indices = []
+        inferred_indices = []
+        for index, context in enumerate(contexts):
+            symbol = context["symbol"]
             symbol_match = not symbol or trip_symbol == symbol
-            exact_match = exact_tag in trip["_comment"]
-            if exact_match and symbol_match:
-                tagged.append(trip)
+            if not symbol_match:
+                continue
+            if context["exact_tag"] in trip["_comment"]:
+                exact_indices.append(index)
                 continue
             if trip["_open_dt"] is None:
                 continue
+            windows = context["windows"]
             in_window = windows["active_start"] <= trip["_open_dt"] <= windows["end"]
             near_window = windows["pre_start"] - timedelta(hours=3) <= trip["_open_dt"] <= windows["end"] + timedelta(hours=3)
-            legacy_match = EVENT_TRADE_TAG in trip["_comment"] and near_window
-            if symbol_match and legacy_match:
-                tagged.append(trip)
-            elif in_window and symbol_match and usd_sensitive_symbol(trip.get("symbol", "")):
-                inferred.append(trip)
+            if EVENT_TRADE_TAG in trip["_comment"] and near_window:
+                legacy_indices.append(index)
+            elif in_window and usd_sensitive_symbol(trip.get("symbol", "")):
+                inferred_indices.append(index)
+        exact_index = best_context(exact_indices)
+        legacy_index = best_context(legacy_indices)
+        inferred_index = best_context(inferred_indices)
+        if exact_index is not None:
+            attributed[exact_index]["tagged"].append(trip)
+        elif legacy_index is not None:
+            attributed[legacy_index]["tagged"].append(trip)
+        elif inferred_index is not None:
+            attributed[inferred_index]["inferred"].append(trip)
 
-        def summarize(group):
-            closed = [t for t in group if t.get("closed")]
-            net = sum(float(t.get("profit") or 0) for t in group)
-            return {
-                "trades": len(group),
-                "closed": len(closed),
-                "net_profit": round(net, 2),
-                "wins": len([t for t in closed if float(t.get("profit") or 0) > 0]),
-                "losses": len([t for t in closed if float(t.get("profit") or 0) < 0]),
-                "entries": [
-                    {
-                        "position_id": t["position_id"],
-                        "symbol": t.get("symbol", ""),
-                        "direction": t.get("direction", ""),
-                        "volume": t.get("volume"),
-                        "open_time": t.get("open_time", ""),
-                        "close_time": t.get("close_time", ""),
-                        "profit": t.get("profit"),
-                        "closed": bool(t.get("closed")),
-                    }
-                    for t in sorted(group, key=lambda item: item.get("open_time", ""))
-                ],
-            }
-
-        tagged_summary = summarize(tagged)
-        inferred_summary = summarize(inferred)
+    events_out = []
+    for index, context in enumerate(contexts):
+        approval = context["approval"]
+        spec = context["spec"]
+        tagged_summary = summarize(attributed[index]["tagged"])
+        inferred_summary = summarize(attributed[index]["inferred"])
         net = tagged_summary["net_profit"] + inferred_summary["net_profit"]
         events_out.append({
             "event_source": approval.get("event_source", ""),
@@ -718,7 +764,7 @@ def compute_event_outcomes() -> dict:
             "event_type": spec.get("type", ""),
             "event_label": spec.get("label", approval.get("event_title", "")),
             "event_timestamp": approval.get("event_timestamp", ""),
-            "symbol": symbol,
+            "symbol": context["symbol"],
             "risk_percent": approval.get("risk_percent"),
             "approved_at": approval.get("approved_at", ""),
             "tagged": tagged_summary,
@@ -736,5 +782,5 @@ def compute_event_outcomes() -> dict:
     events_out.sort(key=lambda item: item["event_timestamp"], reverse=True)
     result["events"] = events_out
     if not result["totals"]["events_with_trades"]:
-        result["note"] = "Approved events exist, but no attributed trades yet. Event-window entries are tagged with |EV by the current EA build; untagged trades are inferred by time window (approximate, terminal server time)."
+        result["note"] = "Approved events exist, but no attributed trades yet. Event-window entries are tagged with |EV plus an event key by the current EA build; untagged trades are inferred by time window (approximate, terminal server time) and overlapping releases are attributed only to the highest-priority event."
     return result

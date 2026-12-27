@@ -1124,6 +1124,13 @@ function App() {
   const validationHasEdge = numericValue(scalpValidation?.net_profit) > 0
     && numericValue(scalpValidation?.profit_factor) >= 1.1
     && numericValue(scalpValidation?.total_trades) >= 50
+  const eventGateReports = testerReports
+    .filter((report) => report.id.startsWith('event_gate') || report.id.startsWith('event_nfp'))
+    .sort((a, b) => a.id.localeCompare(b.id))
+  const positiveEventGateReports = eventGateReports.filter((report) => numericValue(report.net_profit) > 0).length
+  const bestEventGateReport = eventGateReports.reduce((best, report) => (
+    numericValue(report.net_profit) !== null && numericValue(report.net_profit) > (numericValue(best?.net_profit) ?? -Infinity) ? report : best
+  ), null)
   const validationChecks = [
     { label: 'Holding-horizon presets', passed: horizonPresets.length > 0, detail: `${horizonPresets.length || 0} scalp/swing presets available` },
     { label: 'Native H2 execution evidence', passed: Boolean(h2SwingValidation), detail: h2SwingValidation ? 'PERIOD_H2 report exists' : 'No H2 report found' },
@@ -1523,6 +1530,42 @@ function App() {
                   {eventOutcomes && !(eventOutcomes.events || []).some((item) => item.tagged?.trades || item.window_inferred?.trades) && <EmptyState title="No event trades attributed yet">Approved events have not produced attributed trades in the EA report.</EmptyState>}
                 </div>
               </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Event Gate Backtests</h2>
+                    <p>Small-sample mechanics validation for the NFP/event gate. These reports validate behavior; they do not prove a profitable event edge.</p>
+                  </div>
+                  <Pill tone={positiveEventGateReports ? 'warn' : 'bad'}>{positiveEventGateReports}/{eventGateReports.length || 0} positive</Pill>
+                </div>
+                <div className="stats-grid">
+                  <Card title="Best Reported Net" value={formatSignedAccountMoney(bestEventGateReport?.net_profit)} detail={bestEventGateReport ? bestEventGateReport.id : 'No event-gate report'} tone={signedTone(bestEventGateReport?.net_profit)} />
+                  <Card title="Validation Reports" value={eventGateReports.length || '—'} detail="includes overlapping mechanics variants; do not sum them" />
+                  <Card title="Event Edge" value="Unproven" detail="samples are small, mixed, and mostly negative" tone="warn" />
+                </div>
+                {eventGateReports.length ? (
+                  <div className="table-wrap">
+                    <table>
+                      <caption>Volatile-event gate Strategy Tester evidence; overlapping variants are not additive</caption>
+                      <thead>
+                        <tr><th scope="col">Report</th><th scope="col">Net Profit</th><th scope="col">PF</th><th scope="col">Trades</th><th scope="col">Window</th></tr>
+                      </thead>
+                      <tbody>
+                        {eventGateReports.map((report) => (
+                          <tr key={report.id}>
+                            <td translate="no"><strong>{report.id}</strong><br /><small>{report.symbol} {report.timeframe}</small></td>
+                            <td className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
+                            <td>{report.profit_factor ?? '—'}</td>
+                            <td>{report.total_trades ?? '—'}</td>
+                            <td translate="no"><small>{report.date_from} → {report.date_to}</small></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <EmptyState title="No event-gate backtests found">Run event-gate validation before relying on volatile-event trading.</EmptyState>}
+              </section>
             </div>
 
             <div className="stack">
@@ -1562,7 +1605,7 @@ function App() {
                 <Field label="Volatile Event"><select name="volatile-event" autoComplete="off" value={eventForm.event_key} onChange={(e) => updateEventForm({ event_key: e.target.value })}>{volatileEvents.map((item) => <option key={volatileEventKey(item)} value={volatileEventKey(item)}>{item.title} — {formatEventTime(item.timestamp)}</option>)}</select></Field>
                 <div className="form-row">
                   <Field label="Symbol"><select name="event-symbol" autoComplete="off" value={eventForm.symbol} onChange={(e) => updateEventForm({ symbol: e.target.value })}>{['XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCAD', 'USDCHF', 'AUDUSD', 'NZDUSD'].map((symbol) => <option key={symbol}>{symbol}</option>)}</select></Field>
-                  <Field label="Event Risk %"><input name="event-risk" type="number" step="0.05" min="0.05" max="2" inputMode="decimal" autoComplete="off" value={eventForm.risk_percent} onChange={(e) => updateEventForm({ risk_percent: e.target.value })} /></Field>
+                  <Field label="Event Risk Cap %"><input name="event-risk" type="number" step="0.05" min="0.05" max="2" inputMode="decimal" autoComplete="off" value={eventForm.risk_percent} onChange={(e) => updateEventForm({ risk_percent: e.target.value })} /></Field>
                 </div>
                 <Field label="Event Max Spread Points"><input name="event-spread" type="number" min="1" max="1000" inputMode="numeric" autoComplete="off" value={eventForm.max_spread_points} onChange={(e) => updateEventForm({ max_spread_points: e.target.value })} /></Field>
                 <div className="button-row">

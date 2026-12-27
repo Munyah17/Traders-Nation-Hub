@@ -1,16 +1,24 @@
 {
-  "version": "0.0.24",
+  "version": "0.0.25",
   "increment": "0.0.1",
-  "buildCount": 24,
-  "updatedAt": "2026-12-27T12:09:02.401Z",
+  "buildCount": 25,
+  "updatedAt": "2026-12-27T12:42:24.029Z",
   "history": [
     {
-      "version": "0.0.24",
+      "version": "0.0.25",
       "commit": null,
-      "date": "2026-12-27T12:09:02.401Z",
-      "author": "Devin AI",
+      "date": "2026-12-27T12:42:24.029Z",
+      "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.24",
+      "commit": "9be299d",
+      "date": "2026-12-27T14:09:02+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add low-disk mode to MT5 data audit: bar-days, tick-years, catalog, live disk floor"
     },
     {
       "version": "0.0.23",

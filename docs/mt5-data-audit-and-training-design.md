@@ -1,7 +1,7 @@
 # MT5 data-depth audit and training-pipeline design
 
 Audit run: 2026-12-27, terminal build 6416, server **MetaQuotes-Demo** (demo, USD, 1:100, hedging).
-Symbols audited: XAUUSD and EURUSD. Raw output: `tester_runs/data_audit/MoneyMore_data_audit.txt`.
+Symbols audited at full depth: XAUUSD and EURUSD (sections 1-4). 50 symbols in low-disk mode (section 4). Raw output: `tester_runs/data_audit/MoneyMore_data_audit.txt`.
 Reproduce with `python tools/run_mt5_data_audit.py --symbols XAUUSD,EURUSD`.
 
 Everything below describes this demo server only. History depth, tick depth, spreads and
@@ -129,10 +129,111 @@ Caveat: `tester_runs/` already holds EA runs on 2026-05-01 to 2026-06-24 and 202
 an untouched holdout. The clean final out-of-sample period is data that does not exist yet:
 freeze the model, then judge it on the following 2-3 months of demo trading.
 
-## 4. Limits of this audit
+## 4. Wide audit: 50 symbols in low-disk mode
 
-- Only XAUUSD and EURUSD were audited, on a demo server.
-- The run timed out after 90 minutes during the EURUSD tick download; EURUSD tick results are missing.
-- The audit downloaded about 4.7 GB of history into the terminal (`Bases\MetaQuotes-Demo`), leaving 7.6 GB free on C:.
-  Auditing more symbols at full depth needs disk space first.
+Run on 2026-12-27 (a Sunday, markets closed) on the same MetaQuotes-Demo server. Raw output:
+`tester_runs/data_audit_majors/` and `tester_runs/data_audit_majors2/`. Reproduce with
+`python tools/run_mt5_data_audit.py --symbols <list> --bar-days 355 --tick-years 0 --no-earliest-tick`.
+
+Low-disk mode costs about 70 MB per symbol instead of about 2.3 GB. It reports contract specs,
+sessions, the server's first candle date, M1 quality for 2026 only, and tick spread for the last
+5 days (22-25 Dec 2026, a holiday week). It does not measure how far back real ticks go: MT5
+downloads every month between the requested date and today, so that check needs the full tick history.
+
+| Symbol | Group | Server first date | M1 bars 2026 | Zero-spread bars | Gaps 5-60 min | Ticks, 5 days | Tick spread median / p95 / p99 / max (points) | Contract | Tick value USD | Min lot / step | Swap long / short | Monday session |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| EURUSD | Forex | 1971-01-04 | 362,817 | 57% | 4 | 311,656 | 3 / 4 / 4 / 300 | 100000 | 1 | 0.01 / 0.01 | -0.7 / -1 | 24h |
+| GBPUSD | Forex | 1993-05-12 | 362,590 | 45% | 7 | 389,001 | 4 / 4 / 5 / 400 | 100000 | 1 | 0.01 / 0.01 | -0.2 / -2.2 | 24h |
+| USDJPY | Forex | 1971-01-04 | 362,722 | 45% | 4 | 325,399 | 5 / 8 / 55 / 284 | 100000 | 0.617014 | 0.01 / 0.01 | -0.1 / -0.6 | 24h |
+| USDCHF | Forex | 1971-01-04 | 362,689 | 42% | 5 | 547,169 | 4 / 5 / 6 / 383 | 100000 | 1.158413 | 0.01 / 0.01 | 0.1 / -1 | 24h |
+| AUDUSD | Forex | 1993-04-27 | 362,751 | 44% | 4 | 235,079 | 4 / 4 / 6 / 183 | 100000 | 1 | 0.01 / 0.01 | 6.3 / -14.8 | 24h |
+| USDCAD | Forex | 1993-04-28 | 362,731 | 43% | 5 | 608,247 | 4 / 5 / 5 / 279 | 100000 | 0.696976 | 0.01 / 0.01 | -0.8 / -0.4 | 24h |
+| NZDUSD | Forex | 1994-02-01 | 362,724 | 42% | 4 | 373,881 | 4 / 5 / 5 / 252 | 100000 | 1 | 0.01 / 0.01 | 2.8 / -6.7 | 24h |
+| EURJPY | Forex | 1993-04-27 | 362,825 | 39% | 4 | 500,367 | 4 / 7 / 7 / 252 | 100000 | 0.617014 | 0.01 / 0.01 | -0.2 / -1.2 | 24h |
+| GBPJPY | Forex | 1993-04-19 | 362,753 | 19% | 6 | 270,238 | 9 / 11 / 14 / 483 | 100000 | 0.617014 | 0.01 / 0.01 | 0.3 / -2.2 | 24h |
+| EURGBP | Forex | 1993-05-03 | 362,736 | 32% | 5 | 253,275 | 4 / 5 / 7 / 325 | 100000 | 1.27891 | 0.01 / 0.01 | -1.2 / -0.4 | 24h |
+| AUDJPY | Forex | 1993-05-17 | 362,728 | 36% | 4 | 587,505 | 6 / 7 / 8 / 329 | 100000 | 0.617014 | 0.01 / 0.01 | 5.6 / -12.8 | 24h |
+| EURAUD | Forex | 2004-06-17 | 362,797 | 34% | 4 | 485,490 | 6 / 9 / 13 / 537 | 100000 | 0.65158 | 0.01 / 0.01 | -23.5 / 9.6 | 24h |
+| EURCHF | Forex | 1993-04-28 | 362,769 | 28% | 4 | 279,466 | 5 / 6 / 8 / 352 | 100000 | 1.158413 | 0.01 / 0.01 | 0.1 / -1.7 | 24h |
+| CADJPY | Forex | 2007-02-12 | 362,766 | 10% | 4 | 519,283 | 9 / 10 / 11 / 502 | 100000 | 0.617014 | 0.01 / 0.01 | -1.1 / -0.9 | 24h |
+| CHFJPY | Forex | 1992-02-19 | 362,437 | 25% | 23 | 605,029 | 8 / 12 / 12 / 511 | 100000 | 0.617014 | 0.01 / 0.01 | -0.5 / -0.1 | 24h |
+| NZDJPY | Forex | 2007-02-12 | 362,765 | 18% | 4 | 129,332 | 6 / 8 / 20 / 326 | 100000 | 0.617014 | 0.1 / 0.01 | -2.8 / -6.1 | 24h |
+| GBPAUD | Forex | 2007-08-21 | 362,738 | 18% | 5 | 708,370 | 11 / 14 / 14 / 1750 | 100000 | 0.65158 | 0.01 / 0.01 | -20.9 / 7.2 | 24h |
+| EURCAD | Forex | 1999-08-02 | 362,743 | 32% | 5 | 520,701 | 5 / 8 / 9 / 581 | 100000 | 0.696976 | 0.01 / 0.01 | -1.1 / -0.9 | 24h |
+| AUDNZD | Forex | 1993-04-05 | 362,719 | 19% | 4 | 144,262 | 5 / 7 / 32 / 516 | 100000 | 0.53915 | 0.01 / 0.01 | -2.5 / -15.2 | 24h |
+| GBPCHF | Forex | 1993-04-07 | 362,764 | 25% | 4 | 480,560 | 6 / 8 / 10 / 462 | 100000 | 1.158413 | 0.01 / 0.01 | 0.8 / -3.1 | 24h |
+| AUDCAD | Forex | 1993-04-27 | 362,735 | 14% | 4 | 635,318 | 8 / 9 / 9 / 223 | 100000 | 0.696976 | 0.01 / 0.01 | 6.4 / -15.4 | 24h |
+| GBPCAD | Forex | 2007-08-21 | 359,862 | 20% | 8 | 942,455 | 8 / 10 / 12 / 361 | 100000 | 0.696976 | 0.01 / 0.01 | -6.6 / 1.8 | 24h |
+| EURNZD | Forex | 1999-01-05 | 362,771 | 14% | 4 | 809,158 | 10 / 13 / 15 / 801 | 100000 | 0.53915 | 0.01 / 0.01 | -17.1 / 6.6 | 24h |
+| XAGUSD | Metals | 2008-11-07 | 339,478 | 2% | 2 | 606,697 | 6 / 8 / 8 / 110 | 5000 | 5 | 0.01 / 0.01 | -2.3 / 0.2 | 00:00-23:00 |
+| XPTUSD | Metals | 2015-03-30 | 335,008 | 0% | 3 | 131,313 | 360 / 5417 / 5947 / 12997 | 1 | 0.001 | 0.1 / 0.1 | 0 / 0 | 00:00-23:00 |
+| US500 | Indexes | 2012-08-06 | 342,319 | 0% | 13 | 187,934 | 50 / 70 / 70 / 70 | 1 | 0.01 | 0.1 / 0.1 | -0.31 / -0.26 | 00:00-22:59 |
+| US30 | Indexes | 2012-08-06 | 342,492 | 0% | 12 | 229,062 | 120 / 170 / 170 / 1420 | 1 | 0.01 | 0.1 / 0.1 | -2.21 / -1.99 | 00:00-22:59 |
+| USTEC | Indexes | 2022-07-06 | 342,354 | 0% | 20 | 633,253 | 100 / 140 / 140 / 400 | 1 | 0.01 | 0.1 / 0.1 | -0.82 / -0.75 | 00:00-22:59 |
+| DE40 | Indexes | 2012-08-06 | 322,732 | 0% | 34 | 102,586 | 50 / 200 / 400 / 1000 | 1 | 0.010703 | 0.1 / 0.1 | -0.7 / -1.12 | 00:02-02:15,02:16-22:59 |
+| UK100 | Indexes | 2020-09-23 | 56,200 | 0% | 0 | 0 | none | 10 | 0.1 | 0.1 / 0.1 | -5.1 / -2 | 01:30-23:00 |
+| JPN225 | Indexes | 2019-04-29 | 342,388 | 0% | 32 | 207,770 | 9 / 19 / 21 / 54 | 100 | 100 | 1 / 1 | 294.231 / -304.231 | 24h |
+| NZDCAD | Forex | 2007-08-20 | 362,711 | 22% | 4 | 511,688 | 6 / 7 / 7 / 519 | 100000 | 0.696976 | 0.1 / 0.01 | -3 / -7.1 | 24h |
+| NZDCHF | Forex | 2007-08-21 | 362,717 | 19% | 4 | 298,754 | 4 / 6 / 7 / 409 | 100000 | 1.158413 | 0.1 / 0.01 | -2.8 / -6.8 | 24h |
+| CADCHF | Forex | 1993-05-19 | 362,711 | 2% | 5 | 315,423 | 10 / 13 / 13 / 564 | 100000 | 1.158413 | 0.01 / 0.01 | 0.2 / -1.2 | 24h |
+| AUDCHF | Forex | 1993-05-14 | 362,739 | 12% | 4 | 319,778 | 6 / 7 / 9 / 310 | 100000 | 1.158413 | 0.01 / 0.01 | 7.1 / -15.8 | 24h |
+| USDZAR | Forex | 2006-01-13 | 362,564 | 3% | 5 | 126,443 | 202 / 1325 / 3383 / 4869 | 100000 | not reported | 0.01 / 0.01 | -192.9 / 93.5 | 24h |
+| USDMXN | Forex | 2007-07-23 | 362,582 | 13% | 5 | 929,378 | 175 / 318 / 390 / 3276 | 100000 | not reported | 0.01 / 0.01 | 432.7 / 200 | 24h |
+| USDSGD | Forex | 2006-01-10 | 362,565 | 5% | 5 | 166,080 | 5 / 7 / 8 / 256 | 100000 | not reported | 0.01 / 0.01 | -3 / -4 | 24h |
+| USDNOK | Forex | 2006-02-06 | 362,541 | 2% | 11 | 167,202 | 72 / 82 / 1384 / 21482 | 100000 | not reported | 0.01 / 0.01 | -49.9 / 15.5 | 24h |
+| USDSEK | Forex | 1998-04-15 | 362,445 | 2% | 18 | 110,751 | 62 / 82 / 1578 / 3600 | 100000 | 0.095331 | 0.01 / 0.01 | -4.5 / -4.9 | 24h |
+| USDCNH | Forex | 2015-11-17 | 362,285 | 2% | 24 | 496,494 | 17 / 18 / 24 / 474 | 100000 | 0.149679 | 0.01 / 0.01 | 0 / 0 | 24h |
+| USDTRY | Forex | 2010-05-31 | 360,410 | 1% | 78 | 39,177 | 64 / 1919 / 13392 / 18282 | 100000 | not reported | 0.01 / 0.01 | 0 / 0 | 24h |
+| XAUEUR | Metals | 2012-09-24 | 333,960 | 8% | 1 | 1,402,654 | 19 / 24 / 28 / 302 | 100 | 1.07027 | 0.01 / 0.01 | 0.62 / -3.24 | 00:00-23:00 |
+| XPDUSD | Metals | 2015-03-30 | 334,476 | 0% | 1 | 36,056 | 4131 / 7271 / 9700 / 19801 | 1 | 0.001 | 0.1 / 0.1 | 0 / 0 | 00:00-23:00 |
+| COPPER | Metals | 2023-05-09 | 264,456 | 0% | 20 | 195,236 | 700 / 1400 / 1425 / 2140 | 1 | 0.01 | 0.01 / 0.01 | -9.83 / -2.66 | 03:00-21:00 |
+| US2000 | Indexes | 2012-08-06 | 342,683 | 0% | 2 | 124,866 | 510 / 520 / 520 / 620 | 1 | 0.01 | 1 / 1 | -0.15 / -0.14 | 00:00-22:59 |
+| FRA40 | Indexes | 2019-04-29 | 337,059 | 0% | 13 | 77,274 | 16 / 84 / 84 / 129 | 1 | 0.1 | 1 / 1 | -5 / -5 | 24h |
+| EUSTX50 | Indexes | 2019-04-29 | 338,692 | 0% | 12 | 13,599 | 19 / 44 / 74 / 74 | 1 | 0.1 | 1 / 1 | -5 / -5 | 24h |
+| AUS200 | Indexes | 2019-04-29 | 319,720 | 0% | 8 | 29,810 | 20 / 20 / 96 / 182 | 10 | 0.1 | 0.1 / 0.1 | -6.83 / -0.42 | 01:30-23:00 |
+| HK50 | Indexes | 2019-10-23 | 323,706 | 0% | 13 | 109,636 | 90 / 280 / 280 / 290 | 1 | 0.5 | 1 / 1 | -5.37 / -4.63 | 24h |
+
+Points are the symbol's own point size, so spreads are not comparable across symbols without the tick value.
+
+### Findings
+
+- **Coverage:** 34 FX pairs, 5 metals (XAUUSD is in section 1), and 11 indices. The server also lists
+  126 FX pairs, 14 metals, 26 indices and 12,874 Nasdaq symbols in total. It has no crypto, energy or synthetic symbols.
+- **Indices cannot be traded on this server:** all 11 indices report trade mode DISABLED and COPPER is close-only.
+  They can supply data but an EA cannot be tested live on them here.
+- **UK100 data is stale:** M1 bars run only from 2026-03-06 to 2026-05-15 and there are no recent ticks.
+- **Candle depth:** the server's first date is 2007 or earlier for 32 of the 34 FX pairs, 2008-2015 for metals (COPPER 2023),
+  and 2012-2022 for indices. This is the server's stated first date, not a measured count of clean bars.
+- **M1 quality in 2026:** FX pairs have 359,000-363,000 bars and 4-78 gaps of 5-60 minutes. No symbol returned an error.
+- **Bar spread field:** 42-57% of M1 bars carry a zero spread on the seven FX majors (1-57% across all FX pairs),
+  so costs must come from ticks for FX, not only for EURUSD. Metals and indices have 0-8% zero-spread bars.
+- **Cheapest to scalp by tick spread:** EURUSD, GBPUSD, AUDUSD, USDCHF, USDCAD, NZDUSD, EURGBP and EURJPY have a median of 3-4 points
+  and a 99th percentile of 4-7. USDJPY has a median of 5 but a 99th percentile of 55.
+- **Expensive or unstable:** USDZAR, USDMXN, USDTRY, USDNOK, USDSEK, XPTUSD and XPDUSD have medians of 62-4,131 points
+  and 99th percentiles of 390-13,392. They are unsuitable for scalping on this feed.
+- **Tick value not reported:** USDZAR, USDMXN, USDSGD, USDNOK and USDTRY returned a tick value of 0 while the market was closed.
+  Read it again during market hours before sizing positions on them.
+- **Minimum lot differs:** NZDJPY, NZDCAD and NZDCHF have a 0.1 minimum lot against 0.01 for the other FX pairs;
+  indices range from 0.1 to 1. Per-bot position sizing must read this per symbol.
+- **Stops level:** JPN225 and EUSTX50 require stops 100 points from price and HK50 5 points; all other symbols report 0.
+  HK50 also has a tick size (0.5) larger than its point (0.1).
+- **Ticks with zero or negative spread:** XPTUSD 2, US30 12, USTEC 13, DE40 16 in the 5-day sample; none on FX.
+
+### What this means for a multi-symbol, multi-bot setup
+
+- Train and validate one model per symbol, or per group of symbols with similar costs. A model fitted on EURUSD costs
+  is not valid on GBPAUD or USDZAR.
+- Read `ScalpCostModel` inputs (contract size, tick value, spread percentiles) from this audit per symbol rather than
+  hard-coding XAUUSD values.
+- Before training a symbol for scalping, run the full-depth audit on it alone to learn its real-tick depth.
+  That costs about 2.3 GB per symbol.
+- Bots trading correlated pairs (for example EURUSD, GBPUSD, AUDUSD, NZDUSD all against USD) share one risk;
+  the portfolio exposure limit has to count them together.
+
+## 5. Limits of this audit
+
+- Only XAUUSD and EURUSD were audited at full depth; the other 48 symbols in section 4 were audited in low-disk mode. All on a demo server.
+- The full-depth run timed out after 90 minutes during the EURUSD tick download, so the earliest EURUSD tick is unknown. Section 4 has its recent tick spread.
+- The audits downloaded about 7.8 GB of history into the terminal (`Bases\MetaQuotes-Demo`).
+  Auditing more symbols at full depth needs about 2.3 GB each.
 - None of this is evidence that a strategy is profitable.

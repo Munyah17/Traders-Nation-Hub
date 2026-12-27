@@ -1114,20 +1114,29 @@ function App() {
   const livePositionByTicket = new Map(livePositions.map((position) => [String(position.ticket), position]))
   const tradeRows = tradeRoundTrips.map((trip) => {
     const livePosition = livePositionByTicket.get(String(trip.position_id))
+    const commissionCost = numericValue(trip.commission) ?? 0
+    const swapCost = trip.closed ? numericValue(trip.swap) ?? 0 : numericValue(livePosition?.swap ?? trip.swap) ?? 0
     const openResult = livePosition
-      ? (numericValue(livePosition.profit) ?? 0) + (numericValue(livePosition.swap) ?? 0) + (numericValue(trip.commission) ?? 0)
+      ? (numericValue(livePosition.profit) ?? 0) + swapCost + commissionCost
       : null
     return {
       ...trip,
+      commissionCost,
+      swapCost,
+      cost: commissionCost + swapCost,
       result: trip.closed ? numericValue(trip.profit) : openResult,
     }
   }).sort((a, b) => String(b.open_time || '').localeCompare(String(a.open_time || '')))
   const closedTradeCount = numericValue(tradesLive?.analytics?.closed_trades) ?? 0
   const winningTradeCount = numericValue(tradesLive?.analytics?.winners) ?? 0
   const losingTradeCount = numericValue(tradesLive?.analytics?.losers) ?? 0
-  const totalTradeCommission = tradeRoundTrips.reduce((total, trip) => total + (numericValue(trip.commission) ?? 0), 0)
-  const totalTradeSwap = tradeRoundTrips.reduce((total, trip) => total + (numericValue(trip.swap) ?? 0), 0)
+  const totalTradeCommission = tradeRows.reduce((total, trip) => total + trip.commissionCost, 0)
+  const totalTradeSwap = tradeRows.reduce((total, trip) => total + trip.swapCost, 0)
   const tradeCostImpact = totalTradeCommission + totalTradeSwap
+  const winnerLabel = winningTradeCount === 1 ? 'winner' : 'winners'
+  const loserLabel = losingTradeCount === 1 ? 'loser' : 'losers'
+  const winningTradesLabel = `${winningTradeCount} winning closed ${winningTradeCount === 1 ? 'trade' : 'trades'}`
+  const losingTradesLabel = `${losingTradeCount} losing closed ${losingTradeCount === 1 ? 'trade' : 'trades'}`
   const eventGateReports = testerReports
     .filter((report) => report.id.startsWith('event_gate') || report.id.startsWith('event_nfp'))
     .sort((a, b) => a.id.localeCompare(b.id))
@@ -2025,9 +2034,9 @@ function App() {
             ) : (
               <>
                 <div className="stats-grid" role="group" aria-label="Money summary">
-                  <Card title="Net Profit" value={formatSignedAccountMoney(tradesLive.analytics?.net_profit)} detail={`${closedTradeCount} closed · ${winningTradeCount} winners · ${losingTradeCount} losers`} tone={signedTone(tradesLive.analytics?.net_profit)} />
-                  <Card title="Money Won" value={formatSignedAccountMoney(tradesLive.analytics?.gross_profit)} detail={`${winningTradeCount} winning closed trades`} tone={signedTone(tradesLive.analytics?.gross_profit)} />
-                  <Card title="Money Lost" value={formatSignedAccountMoney(tradesLive.analytics?.gross_loss)} detail={`${losingTradeCount} losing closed trades`} tone={signedTone(tradesLive.analytics?.gross_loss)} />
+                  <Card title="Net Profit" value={formatSignedAccountMoney(tradesLive.analytics?.net_profit)} detail={`${closedTradeCount} closed · ${winningTradeCount} ${winnerLabel} · ${losingTradeCount} ${loserLabel}`} tone={signedTone(tradesLive.analytics?.net_profit)} />
+                  <Card title="Money Won" value={formatSignedAccountMoney(tradesLive.analytics?.gross_profit)} detail={winningTradesLabel} tone={signedTone(tradesLive.analytics?.gross_profit)} />
+                  <Card title="Money Lost" value={formatSignedAccountMoney(tradesLive.analytics?.gross_loss)} detail={losingTradesLabel} tone={signedTone(tradesLive.analytics?.gross_loss)} />
                   <Card title="Cost Impact" value={formatSignedAccountMoney(tradeCostImpact)} detail={`commission ${formatSignedAccountMoney(totalTradeCommission)} · swap ${formatSignedAccountMoney(totalTradeSwap)}`} tone={signedTone(tradeCostImpact)} />
                 </div>
 
@@ -2049,7 +2058,7 @@ function App() {
                         <tbody>
                           {tradeRows.map((trade) => {
                             const result = numericValue(trade.result)
-                            const cost = (numericValue(trade.commission) ?? 0) + (numericValue(trade.swap) ?? 0)
+                            const cost = numericValue(trade.cost) ?? 0
                             return (
                               <tr key={trade.position_id}>
                                 <td><strong translate="no">{trade.symbol}</strong><small translate="no">#{trade.position_id}</small></td>

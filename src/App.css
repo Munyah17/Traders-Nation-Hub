@@ -1089,8 +1089,15 @@ textarea::placeholder {
   overscroll-behavior: contain;
 }
 
-.event-list.compact {
+.event-list.compact,
+.decision-list.compact-list {
   max-height: 420px;
+}
+
+.gate-feed-heading {
+  margin-top: 20px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
 }
 
 .decision-list article,

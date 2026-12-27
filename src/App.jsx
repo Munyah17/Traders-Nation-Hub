@@ -480,6 +480,14 @@ function NavIcon({ id }) {
   )
 }
 
+function toneForGate(reason) {
+  const normalized = String(reason || '').toLowerCase()
+  if (normalized.includes('accepted')) return 'good'
+  if (normalized.includes('kill switch') || normalized.includes('disabled')) return 'bad'
+  if (normalized.includes('reject') || normalized.includes('failed') || normalized.includes('exhausted') || normalized.includes('blackout') || normalized.includes('spread')) return 'warn'
+  return 'neutral'
+}
+
 function toneForStatus(status) {
   if (status === true || ['running', 'mcp-connected', 'connected', 'online', 'available'].includes(status)) return 'good'
   if (['halted', 'mcp-error', 'critical', 'failed', 'offline'].includes(status)) return 'bad'
@@ -1167,6 +1175,7 @@ function App() {
   const executionSummary = executionQuality?.summary || {}
   const executionAttempts = Array.isArray(executionQuality?.latest_attempts) ? executionQuality.latest_attempts : []
   const executionBySymbol = Array.isArray(executionQuality?.by_symbol) ? executionQuality.by_symbol : []
+  const gateStatuses = Array.isArray(eaStatus?.gate_status) ? eaStatus.gate_status : []
   const winningTradesLabel = `${winningTradeCount} winning closed ${winningTradeCount === 1 ? 'trade' : 'trades'}`
   const losingTradesLabel = `${losingTradeCount} losing closed ${losingTradeCount === 1 ? 'trade' : 'trades'}`
   const eventGateReports = testerReports
@@ -1435,6 +1444,33 @@ function App() {
                 ))}
                 {!bots.length && <EmptyState title="No bots configured">Create a guarded profile to define symbols, timeframes, and hard risk limits.</EmptyState>}
               </div>
+
+              <div className="panel-header gate-feed-heading">
+                <div>
+                  <h2>Live Trade Gates</h2>
+                  <p>Why each configured symbol did or did not trade on the latest closed-bar evaluation.</p>
+                </div>
+                <Pill tone={gateStatuses.length ? 'good' : 'muted'}>{gateStatuses.length || 'waiting'}</Pill>
+              </div>
+              {gateStatuses.length ? (
+                <div className="decision-list compact-list" aria-label="Live trade gate reasons">
+                  {gateStatuses.map((gate) => (
+                    <article key={gate.symbol}>
+                      <div className="record-heading">
+                        <strong translate="no">{gate.symbol}</strong>
+                        <Pill tone={toneForGate(gate.reason)}>{gate.reason || 'unknown'}</Pill>
+                      </div>
+                      <small translate="no">{gate.setup && gate.setup !== gate.reason ? `${gate.setup} · ` : ''}{gate.updated || 'status time unavailable'}</small>
+                      <div className="metric-strip" role="group" aria-label={`${gate.symbol} gate metrics`}>
+                        <span>Spread <strong>{gate.spread_points == null ? '—' : `${formatNumber(gate.spread_points, 1)} pts`}</strong></span>
+                        <span>ATR ratio <strong>{formatNumber(gate.atr_ratio, 2)}</strong></span>
+                      </div>
+                    </article>
+                  ))}
+                </div>
+              ) : (
+                <EmptyState title="No gate reasons yet">Attach the updated expert advisor. It reports the latest closed-bar decision checklist in the status file.</EmptyState>
+              )}
             </section>
 
             <form className="panel form" onSubmit={createBot}>

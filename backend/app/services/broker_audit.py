@@ -96,22 +96,31 @@ def fingerprint_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def insert_audit_run(path: Path, parsed: list[dict], fingerprint: str) -> int:
+def audit_completion(parsed: list[dict]) -> tuple[int, str, dict]:
+    terminal = next((item for item in reversed(parsed) if item["section"] in {"DONE", "STOPPED"}), None)
+    if not terminal:
+        return 0, "partial", {}
+    if terminal["section"] == "DONE":
+        return 1, "completed", terminal["fields"]
+    return 0, "stopped", terminal["fields"]
+
+
+def insert_audit_run(path: Path, parsed: list[dict], fingerprint: str) -> tuple[int, int, str]:
     account = next((item["fields"] for item in parsed if item["section"] == "ACCOUNT"), {})
-    done = next((item["fields"] for item in parsed if item["section"] == "DONE"), {})
+    completed, completion_state, terminal_fields = audit_completion(parsed)
     with closing(connect()) as conn:
         with conn:
             cursor = conn.execute(
                 """
                 INSERT INTO broker_audit_runs(
                     fingerprint,source_path,finished_at,account_server,company,account_currency,
-                    leverage,connected,max_bars,row_count,account_payload
-                ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    leverage,connected,max_bars,row_count,completed,completion_state,account_payload
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
                 """,
                 (
                     fingerprint,
                     str(path),
-                    done.get("finished", ""),
+                    terminal_fields.get("finished", ""),
                     account.get("server", ""),
                     account.get("company", ""),
                     account.get("currency", ""),
@@ -119,6 +128,8 @@ def insert_audit_run(path: Path, parsed: list[dict], fingerprint: str) -> int:
                     integer(account.get("connected")),
                     integer(account.get("max_bars")),
                     len(parsed),
+                    completed,
+                    completion_state,
                     json.dumps(account),
                 ),
             )
@@ -140,10 +151,10 @@ def insert_audit_run(path: Path, parsed: list[dict], fingerprint: str) -> int:
                     for item in parsed
                 ],
             )
-    return run_id
+    return run_id, completed, completion_state
 
 
-def import_broker_audit(path: str | Path | None = None) -> dict:
+def import_broker_audit(path: str | Path | None = None, allow_partial: bool = False) -> dict:
     target = Path(path) if path else newest_audit_file()
     if target is None:
         raise FileNotFoundError(
@@ -155,7 +166,7 @@ def import_broker_audit(path: str | Path | None = None) -> dict:
     if target.stat().st_size > MAX_AUTO_IMPORT_BYTES:
         raise ValueError(f"audit file is larger than {MAX_AUTO_IMPORT_BYTES // (1024 * 1024)} MB; archive or split it before import")
     fingerprint = fingerprint_file(target)
-    existing = row("SELECT id,imported_at FROM broker_audit_runs WHERE fingerprint=?", (fingerprint,))
+    existing = row("SELECT id,imported_at,completed,completion_state FROM broker_audit_runs WHERE fingerprint=?", (fingerprint,))
     if existing:
         return {
             "imported": False,
@@ -163,20 +174,33 @@ def import_broker_audit(path: str | Path | None = None) -> dict:
             "run_id": existing["id"],
             "imported_at": existing["imported_at"],
             "source_path": str(target),
+            "completed": bool(existing.get("completed")),
+            "completion_state": existing.get("completion_state") or "unknown",
             "message": "This audit file was already imported.",
         }
     text = target.read_text(encoding="latin-1", errors="replace")
     parsed = parse_audit_text(text)
     if not parsed:
         raise ValueError(f"audit file has no recognizable rows: {target}")
-    run_id = insert_audit_run(target, parsed, fingerprint)
+    probe_completed, probe_state, _terminal_fields = audit_completion(parsed)
+    if not probe_completed and not allow_partial:
+        raise ValueError(
+            f"audit file is {probe_state} with {len(parsed)} rows and no DONE marker; wait for the audit runner to finish, "
+            "or explicitly import it as a partial snapshot"
+        )
+    run_id, completed, completion_state = insert_audit_run(target, parsed, fingerprint)
+    message = f"Imported {len(parsed)} broker audit rows."
+    if not completed:
+        message += f" WARNING: this is a {completion_state} snapshot without a DONE marker."
     return {
         "imported": True,
         "duplicate": False,
         "run_id": run_id,
         "source_path": str(target),
         "row_count": len(parsed),
-        "message": f"Imported {len(parsed)} broker audit rows.",
+        "completed": bool(completed),
+        "completion_state": completion_state,
+        "message": message,
     }
 
 
@@ -206,12 +230,14 @@ def build_audit_summary(run: dict, audit_rows: list[dict]) -> dict:
         tick_first = next((item["fields"] for item in items if item["section"] == "TICK_FIRST"), {})
         bars = {item["field_a"]: item["fields"] for item in items if item["section"] == "BARS"}
         sessions = [item for item in items if item["section"] == "SESSION"]
+        tick_samples = [item["fields"] for item in items if item["section"] == "TICK_SAMPLE"]
+        positive_tick_samples = sum(1 for fields in tick_samples if integer(fields.get("ticks"), 0) > 0)
         m1 = bars.get("M1", {})
         m5 = bars.get("M5", {})
         m15 = bars.get("M15", {})
         h1 = bars.get("H1", {})
         d1 = bars.get("D1", {})
-        copied_recent_ticks = integer(tick_recent.get("copied"), -1)
+        copied_recent_ticks = integer(tick_recent.get("ticks", tick_recent.get("copied")), -1)
         zero_spread = integer(tick_recent.get("zero_or_negative_spread"), 0)
         flags = []
         if integer(m1.get("copied"), 0) <= 0:
@@ -266,6 +292,11 @@ def build_audit_summary(run: dict, audit_rows: list[dict]) -> dict:
                 "volume_lots": numeric(commission.get("volume_lots")),
                 "commission_total": numeric(commission.get("commission_total")),
                 "commission_per_lot_per_side": numeric(commission.get("commission_per_lot_per_side")),
+                "cost_per_lot_per_side": abs(numeric(commission.get("commission_per_lot_per_side"), 0.0) or 0.0) if commission else None,
+            },
+            "tick_samples": {
+                "windows": len(tick_samples),
+                "positive_windows": positive_tick_samples,
             },
             "flags": flags,
         })
@@ -306,4 +337,4 @@ def latest_broker_audit() -> dict:
 
 
 def audit_runs() -> list[dict]:
-    return rows("SELECT id,source_path,imported_at,finished_at,account_server,company,account_currency,leverage,connected,max_bars,row_count FROM broker_audit_runs ORDER BY imported_at DESC, id DESC LIMIT 20")
+    return rows("SELECT id,source_path,imported_at,finished_at,account_server,company,account_currency,leverage,connected,max_bars,row_count,completed,completion_state FROM broker_audit_runs ORDER BY imported_at DESC, id DESC LIMIT 20")

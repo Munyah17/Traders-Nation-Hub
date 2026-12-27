@@ -8,6 +8,7 @@ router = APIRouter(prefix="/api/broker-audit", tags=["broker-audit"])
 
 class ImportAuditRequest(BaseModel):
     path: str | None = None
+    allow_partial: bool = False
 
 
 @router.get("/latest")
@@ -23,6 +24,6 @@ def list_audit_runs() -> list[dict]:
 @router.post("/import")
 def import_audit(payload: ImportAuditRequest | None = None) -> dict:
     try:
-        return import_broker_audit(payload.path if payload else None)
+        return import_broker_audit(payload.path if payload else None, allow_partial=bool(payload and payload.allow_partial))
     except (FileNotFoundError, ValueError, OSError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

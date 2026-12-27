@@ -1581,6 +1581,10 @@ void WriteTrades()
       json += ",\"sl\":" + DoubleToString(PositionGetDouble(POSITION_SL), digits);
       json += ",\"tp\":" + DoubleToString(PositionGetDouble(POSITION_TP), digits);
       json += StringFormat(",\"profit\":%.2f,\"swap\":%.2f", PositionGetDouble(POSITION_PROFIT), PositionGetDouble(POSITION_SWAP));
+      json += StringFormat(",\"contract_size\":%.2f,\"tick_size\":%s,\"tick_value\":%.5f",
+                           SymbolInfoDouble(symbol, SYMBOL_TRADE_CONTRACT_SIZE),
+                           DoubleToString(SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_SIZE), digits),
+                           SymbolInfoDouble(symbol, SYMBOL_TRADE_TICK_VALUE));
       json += ",\"magic\":" + IntegerToString(PositionGetInteger(POSITION_MAGIC));
       json += ",\"comment\":\"" + JsonEscape(PositionGetString(POSITION_COMMENT)) + "\"";
       json += "}";

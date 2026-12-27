@@ -1,22 +1,27 @@
 import json
+import re
+import statistics
 import threading
 import uuid
 from datetime import date, datetime, timezone
 from importlib import metadata as package_metadata
 
+import joblib
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..db import execute, row, rows
 from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage
-from ..services.training_pipeline import build_feature_frame, predict_latest, train_model
-from ..services.scalp_training import BarrierSpec, ScalpCostModel, train_scalp_model
+from ..services.mt5_bars import import_mt5_bars
+from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
+from ..services.scalp_training import BarrierSpec, ScalpCostModel, fit_final_scalp_models, train_scalp_model
+from ..services.scalp_shadow import latest_shadow_predictions, refresh_scalp_shadow
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
-ALLOWED_MARKET_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq"}
+ALLOWED_MARKET_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq", "mt5"}
 ALLOWED_RESEARCH_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "D3", "W1", "D14", "D30", "MN1", "MN3", "MN6"}
 
 
@@ -103,20 +108,46 @@ def create_job(kind: str, payload: dict) -> dict:
     return job
 
 
+def merge_ingest_results(target: dict, addition: dict) -> None:
+    for key, value in addition.get("totals", {}).items():
+        target["totals"][key] = target["totals"].get(key, 0) + value
+    target["results"].extend(addition.get("results", []))
+
+
 def run_ingest_job(job_id: str, payload: IngestRequest) -> None:
     update_job(job_id, status="running")
     try:
-        result = ingest_training_pack(
+        combined = {"totals": {"market_bars": 0, "macro_observations": 0, "economic_events": 0, "errors": 0}, "results": []}
+        requested_sources = list(payload.market_sources)
+        public_sources = [source for source in requested_sources if source != "mt5"]
+        if "mt5" in requested_sources:
+            try:
+                mt5_result = import_mt5_bars()
+                combined["totals"]["market_bars"] += mt5_result["inserted"]
+                combined["totals"]["errors"] += len(mt5_result.get("errors", []))
+                combined["results"].append({
+                    "source": "mt5",
+                    "ok": not mt5_result.get("errors"),
+                    "received": mt5_result["rows_parsed"],
+                    "inserted": mt5_result["inserted"],
+                    "files": mt5_result["imported_files"],
+                    "timezone_note": mt5_result["timezone_note"],
+                })
+            except Exception as exc:
+                combined["totals"]["errors"] += 1
+                combined["results"].append({"source": "mt5", "ok": False, "error": str(exc)[:500]})
+        public_result = ingest_training_pack(
             symbol=payload.symbol.upper(),
             timeframe=payload.timeframe.upper(),
-            market_sources=payload.market_sources,
+            market_sources=public_sources,
             include_macro=payload.include_macro,
             include_calendar=payload.include_calendar,
             dukascopy_start=payload.dukascopy_start,
             dukascopy_end=payload.dukascopy_end,
         )
-        status = "completed" if result["totals"]["errors"] == 0 else "completed-with-warnings"
-        update_job(job_id, status=status, result=result, finished_at=now_iso())
+        merge_ingest_results(combined, public_result)
+        status = "completed" if combined["totals"]["errors"] == 0 else "completed-with-warnings"
+        update_job(job_id, status=status, result=combined, finished_at=now_iso())
     except Exception as exc:
         update_job(job_id, status="failed", error=str(exc)[:2000], finished_at=now_iso())
 
@@ -170,7 +201,7 @@ def validate_ingest(payload: IngestRequest) -> None:
 def validate_train(payload: TrainRequest) -> None:
     validate_research_timeframe(payload.timeframe)
     if payload.source not in ALLOWED_MARKET_SOURCES:
-        raise HTTPException(status_code=400, detail="source must be one of yahoo, biquote, dukascopy, stooq")
+        raise HTTPException(status_code=400, detail="source must be one of yahoo, biquote, dukascopy, stooq, mt5")
     if not 4 <= payload.horizon_bars <= 256:
         raise HTTPException(status_code=400, detail="horizon_bars must be between 4 and 256")
     if not 240 <= payload.min_rows <= 100000:
@@ -193,7 +224,7 @@ def training_sources() -> dict:
         "sources": DATA_SOURCE_CATALOG,
         "research_timeframes": sorted(ALLOWED_RESEARCH_TIMEFRAMES),
         "execution_note": "MT5 execution supports native chart periods only; D3/D14/D30/MN3/MN6 are research aggregations or holding-horizon labels, not native EA chart timeframes.",
-        "boundary": "Free public data differs from broker execution data. Use it for research and feature discovery, then validate on terminal/broker data before trading.",
+        "boundary": "The mt5 source uses exported broker bars and is the preferred training source. Yahoo, biquote, Dukascopy, and Stooq remain public/proxy research data and differ from broker execution data.",
     }
 
 
@@ -231,6 +262,92 @@ def ingest_data(payload: IngestRequest) -> dict:
     thread = threading.Thread(target=run_ingest_job, args=(job["id"], payload), daemon=True)
     thread.start()
     return public_job(job)
+
+
+def consensus_scalp_thresholds(result: dict) -> dict:
+    folds = result.get("folds") or []
+    thresholds = {}
+    for side in ("long", "short"):
+        values = []
+        for fold in folds:
+            threshold = (fold.get(side) or {}).get("abstention_threshold")
+            if threshold is not None:
+                values.append(float(threshold))
+        required = max(1, int(len(folds) * 0.6 + 0.999)) if folds else 1
+        thresholds[side] = float(statistics.median(values)) if len(values) >= required else None
+    return thresholds
+
+
+def scalp_validation_edge(result: dict) -> bool:
+    oos = result.get("out_of_sample") or {}
+    stress2 = (result.get("stress") or {}).get("2.0x") or {}
+    profit_factor = oos.get("profit_factor") or 0.0
+    return bool(
+        not result.get("fragile_edge")
+        and len(result.get("folds") or []) >= 3
+        and (oos.get("trades") or 0) >= 50
+        and profit_factor >= 1.10
+        and (oos.get("expectancy_r") or 0.0) > 0
+        and (stress2.get("expectancy_r") or 0.0) > 0
+    )
+
+
+def write_scalp_shadow_artifact(
+    *,
+    payload: ScalpTrainRequest,
+    result: dict,
+    frame,
+    feature_columns: list[str],
+    barriers: BarrierSpec,
+    cost: ScalpCostModel,
+) -> tuple[str, dict]:
+    final_models = fit_final_scalp_models(frame, feature_columns, barriers=barriers, cost=cost)
+    validation_edge = scalp_validation_edge(result)
+    consensus = consensus_scalp_thresholds(result)
+    MODEL_DIR.mkdir(parents=True, exist_ok=True)
+    created = datetime.now(timezone.utc)
+    safe_name = re.sub(
+        r"[^A-Za-z0-9_.-]+", "_",
+        f"scalp_{payload.symbol}_{payload.timeframe}_{payload.source}_{created.strftime('%Y%m%dT%H%M%SZ')}",
+    )
+    artifact_path = MODEL_DIR / f"{safe_name}.joblib"
+    metadata = {
+        "artifact_type": "scalp_shadow",
+        "execution_mode": "shadow_only",
+        "symbol": payload.symbol.upper(),
+        "timeframe": payload.timeframe.upper(),
+        "source": payload.source,
+        "feature_columns": feature_columns,
+        "include_macro": payload.include_macro,
+        "include_calendar": payload.include_calendar,
+        "barriers": {"stop_distance": barriers.stop_distance, "target_distance": barriers.target_distance, "max_bars": barriers.max_bars},
+        "cost_model": {
+            "spread": cost.spread,
+            "slippage_price_per_side": cost.slippage_price,
+            "commission_per_lot": cost.commission_per_lot,
+            "contract_size": cost.contract_size,
+            "quote_to_account_rate": cost.quote_to_account_rate,
+            "round_trip_cost_price": cost.round_trip_cost_price(),
+        },
+        "validation_edge": validation_edge,
+        "consensus_abstention_thresholds": consensus,
+        "out_of_sample": result.get("out_of_sample") or {},
+        "stress_2x": (result.get("stress") or {}).get("2.0x") or {},
+        "folds": len(result.get("folds") or []),
+        "created_at": created.isoformat().replace("+00:00", "Z"),
+        "training_rows": len(frame),
+        "data_start": frame["timestamp"].iloc[0].isoformat(),
+        "data_end": frame["timestamp"].iloc[-1].isoformat(),
+        "warning": "Shadow inference only. Never route this artifact directly into live orders without broker-data validation and successful shadow/demo forward evidence.",
+    }
+    joblib.dump({"models": final_models, "metadata": metadata}, artifact_path)
+    summary = {
+        "model_path": str(artifact_path),
+        "validation_edge": validation_edge,
+        "consensus_abstention_thresholds": consensus,
+        "execution_mode": "shadow_only",
+    }
+    return str(artifact_path), summary
 
 
 def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
@@ -271,19 +388,30 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             test_size=payload.test_size,
         )
         result["atr_reference"] = atr_reference
-        metrics_json = json.dumps(result)
-        config = payload.model_dump(mode="json")
+        model_path = ""
+        artifact_error = ""
+        try:
+            model_path, artifact_summary = write_scalp_shadow_artifact(
+                payload=payload, result=result, frame=frame, feature_columns=feature_columns,
+                barriers=barriers, cost=cost,
+            )
+            result["shadow_artifact"] = artifact_summary
+        except Exception as exc:
+            artifact_error = str(exc)[:500]
+            result["shadow_artifact"] = {"execution_mode": "shadow_only", "error": artifact_error}
+        metrics_json = json.dumps(jsonable(result))
+        config = {"kind": "scalp-train", **payload.model_dump(mode="json")}
         execute(
             """
             UPDATE training_runs
-            SET status=?,rows_total=?,rows_train=?,rows_test=?,data_start=?,data_end=?,metrics=?,config=?,model_path='',error='',completed_at=CURRENT_TIMESTAMP
+            SET status=?,rows_total=?,rows_train=?,rows_test=?,data_start=?,data_end=?,metrics=?,config=?,model_path=?,error='',completed_at=CURRENT_TIMESTAMP
             WHERE job_id=?
             """,
             (
                 "completed", len(frame), result["folds"][-1]["train_rows"] if result["folds"] else 0,
                 result["out_of_sample"]["oos_sample_size"],
                 str(frame["timestamp"].iloc[0]), str(frame["timestamp"].iloc[-1]),
-                metrics_json, json.dumps(config), job_id,
+                metrics_json, json.dumps(config), model_path, job_id,
             ),
         )
         update_job(job_id, status="completed", result=result, finished_at=now_iso())
@@ -315,6 +443,24 @@ def scalp_train(payload: ScalpTrainRequest) -> dict:
     thread = threading.Thread(target=run_scalp_train_job, args=(job["id"], payload), daemon=True)
     thread.start()
     return public_job(job)
+
+
+@router.post("/scalp-shadow")
+def scalp_shadow_refresh(payload: PredictRequest) -> dict:
+    try:
+        return refresh_scalp_shadow(
+            model_path=payload.model_path,
+            symbol=payload.symbol,
+            timeframe=payload.timeframe,
+            source=payload.source,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/scalp-shadow")
+def scalp_shadow_latest(limit: int = 10) -> dict:
+    return latest_shadow_predictions(limit=limit)
 
 
 @router.post("/train", status_code=202)

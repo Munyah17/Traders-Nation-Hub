@@ -368,6 +368,51 @@ def cost_currency_per_trade(cost: ScalpCostModel, risk_price_distance: float, ri
     return cost_r * risk_per_trade_currency
 
 
+def fit_final_scalp_models(
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    barriers: BarrierSpec,
+    cost: ScalpCostModel,
+) -> dict:
+    """Fit final long/short scalp models on all complete outcome windows.
+
+    The walk-forward report remains the validation evidence. These final models are for
+    shadow inference only; their thresholds and deployability flags must come from the
+    out-of-sample report, not from in-sample performance.
+    """
+    barriers.validate()
+    frame = frame.sort_values("timestamp").reset_index(drop=True) if "timestamp" in frame else frame.reset_index(drop=True)
+    outcomes_long = triple_barrier_outcomes(frame, 1, barriers, cost).set_index("bar_index")
+    outcomes_short = triple_barrier_outcomes(frame, -1, barriers, cost).set_index("bar_index")
+    valid = outcomes_long.index.to_numpy()
+    if len(valid) < 300:
+        raise RuntimeError(f"only {len(valid)} complete outcome windows are available for final scalp models")
+    X = frame[feature_columns]
+    fitted = {}
+    for side_name, outcome_frame in (("long", outcomes_long), ("short", outcomes_short)):
+        y = (outcome_frame["net_price"] > 0).astype(int).to_numpy()
+        if len(np.unique(y)) < 2:
+            fitted[side_name] = {"skipped": "single-class complete outcome window", "rows": int(len(y))}
+            continue
+        X_side = X.iloc[outcome_frame.index.to_numpy()]
+        model, calibrator = fit_timeaware_calibrator(X_side, y)
+        raw = model.predict_proba(X_side)[:, 1]
+        probabilities = calibrator.predict(raw) if calibrator is not None else raw
+        choice = choose_abstention_threshold(probabilities, outcome_frame)
+        fitted[side_name] = {
+            "model": model,
+            "calibrator": calibrator,
+            "rows": int(len(y)),
+            "base_rate": float(np.mean(y)),
+            "in_sample_threshold": choice["threshold"],
+            "calibrated": calibrator is not None,
+        }
+    if not any("model" in item for item in fitted.values()):
+        raise RuntimeError("neither long nor short scalp model could be fitted")
+    return fitted
+
+
 def train_scalp_model(
     frame: pd.DataFrame,
     feature_columns: list[str],

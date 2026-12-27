@@ -147,6 +147,15 @@ DEFAULT_BLS_SERIES = {
 
 DATA_SOURCE_CATALOG = [
     {
+        "id": "mt5",
+        "name": "MetaTrader 5 broker bar export",
+        "kind": "broker execution data",
+        "cost": "free local terminal data",
+        "coverage": "exact closed bars from the configured broker/account, subject to terminal history depth and export range",
+        "status": "implemented",
+        "notes": "Best first-order replacement for Yahoo/proxy validation. New exports convert server time with a selectable DST-aware server-time model; validate the broker model before event-sensitive use.",
+    },
+    {
         "id": "biquote",
         "name": "biquote market and economic calendar API",
         "kind": "market/calendar",
@@ -930,7 +939,7 @@ def ingest_training_pack(
     dukascopy_start: date | None = None,
     dukascopy_end: date | None = None,
 ) -> dict:
-    selected = market_sources or ["yahoo", "biquote"]
+    selected = list(market_sources) if market_sources is not None else ["yahoo", "biquote"]
     results = []
     totals = {"market_bars": 0, "macro_observations": 0, "economic_events": 0, "errors": 0}
     for source in selected:

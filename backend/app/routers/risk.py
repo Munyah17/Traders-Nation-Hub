@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 
 from ..db import execute, get_setting, rows, set_setting
 from ..services.control_plane import catastrophic_override_state, write_bot_control, write_bot_control_preserving
+from ..services.portfolio_risk import MARGIN_CAP_SETTING, RISK_CAP_SETTING, USD_CAP_SETTING, portfolio_overview
 
 router = APIRouter(prefix="/api/risk", tags=["risk"])
 
@@ -20,6 +21,12 @@ class CatastrophicOverrideIn(BaseModel):
     enabled: bool
     reason: str = ""
     hours: float = Field(default=4.0, gt=0, le=24)
+
+
+class PortfolioCapsIn(BaseModel):
+    stop_risk_cap_percent: float = Field(default=3.0, gt=0.1, le=25.0)
+    max_same_direction_usd_positions: int = Field(default=2, ge=1, le=10)
+    margin_utilization_warn_percent: float = Field(default=30.0, gt=1.0, le=90.0)
 
 
 def public_catastrophic_override() -> dict:
@@ -45,6 +52,7 @@ def risk_state() -> dict:
             "a final catastrophic guard halts the EA if equity falls to 50% of starting balance; a liquidity-sweep exception is manual, reasoned, time-boxed, and only then suspends the normal drawdown/floating-loss exits",
             "positions have a hard maximum age of 4320 hours (about six months); one-year trades are not allowed",
             "scalp mode flattens before the daily session close to reduce overnight gap risk; adaptive mode does this on M30 and lower",
+            "portfolio exposure is measured across all account positions; stop-risk, same-direction USD concentration, margin use, and return-correlation warnings are visible before adding enforcement",
             "volatile-event trading is manual-only and requires configuration opt-in or explicit event approval",
         ],
     }
@@ -64,6 +72,28 @@ def apply_global_kill_to_bots(enabled: bool) -> int:
         execute("UPDATE bots SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (new_status, bot["id"]))
         affected += 1
     return affected
+
+
+@router.get("/portfolio")
+def portfolio_risk_state() -> dict:
+    return portfolio_overview()
+
+
+@router.post("/portfolio-caps")
+def set_portfolio_caps(payload: PortfolioCapsIn) -> dict:
+    set_setting(RISK_CAP_SETTING, str(payload.stop_risk_cap_percent))
+    set_setting(USD_CAP_SETTING, str(payload.max_same_direction_usd_positions))
+    set_setting(MARGIN_CAP_SETTING, str(payload.margin_utilization_warn_percent))
+    execute(
+        "INSERT INTO risk_events(event_type,severity,message,payload) VALUES(?,?,?,?)",
+        (
+            "portfolio-caps",
+            "info",
+            "Portfolio visibility thresholds updated",
+            json.dumps(payload.model_dump()),
+        ),
+    )
+    return portfolio_overview()
 
 
 @router.post("/catastrophic-override")

@@ -567,12 +567,14 @@ function App() {
   const [brokerAudit, setBrokerAudit] = useState(null)
   const [tradesLive, setTradesLive] = useState(null)
   const [executionQuality, setExecutionQuality] = useState(null)
+  const [portfolioRisk, setPortfolioRisk] = useState(null)
   const [selectedReportId, setSelectedReportId] = useState('')
   const [reportDetail, setReportDetail] = useState(null)
   const [trainingStatus, setTrainingStatus] = useState(null)
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
   const [trainingPrediction, setTrainingPrediction] = useState(null)
+  const [scalpShadow, setScalpShadow] = useState(null)
   const [volatileEvents, setVolatileEvents] = useState([])
   const [eventApprovals, setEventApprovals] = useState([])
   const [eventOutcomes, setEventOutcomes] = useState(null)
@@ -594,6 +596,16 @@ function App() {
     include_macro: true,
     include_calendar: true,
   })
+  const [scalpTrainForm, setScalpTrainForm] = useState({
+    stop_atr_mult: 0.7,
+    target_atr_mult: 0.8,
+    max_bars: 12,
+    spread: 0.30,
+    slippage_price: 0.05,
+    commission_per_lot: 7.0,
+    risk_per_trade_currency: 1.0,
+  })
+  const [portfolioCapsForm, setPortfolioCapsForm] = useState({ stop_risk_cap_percent: 3, max_same_direction_usd_positions: 2, margin_utilization_warn_percent: 30 })
   const [backtestForm, setBacktestForm] = useState({
     symbol: 'XAUUSD',
     period: 'M15',
@@ -621,7 +633,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -645,6 +657,8 @@ function App() {
       safe(api.get('/api/event-trading/outcomes'), null),
       safe(api.get('/api/broker-audit/latest'), null),
       safe(api.get('/api/trades/execution'), null),
+      safe(api.get('/api/training/scalp-shadow'), null),
+      safe(api.get('/api/risk/portfolio'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -670,6 +684,8 @@ function App() {
     setEventOutcomes(nextEventOutcomes)
     setBrokerAudit(nextBrokerAudit)
     setExecutionQuality(nextExecutionQuality)
+    setScalpShadow(nextScalpShadow)
+    setPortfolioRisk(nextPortfolioRisk)
     setEventForm((current) => {
       const next = { ...current }
       const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
@@ -1015,13 +1031,39 @@ function App() {
     if (result) setTrainingPrediction(result)
   }
 
+  async function startScalpTraining() {
+    await runAction('scalp-train', async () => api.post('/api/training/scalp-train', {
+      symbol: trainingForm.symbol,
+      timeframe: trainingForm.timeframe,
+      source: trainingForm.source,
+      include_macro: trainingForm.include_macro,
+      include_calendar: trainingForm.include_calendar,
+      stop_atr_mult: Number(scalpTrainForm.stop_atr_mult),
+      target_atr_mult: Number(scalpTrainForm.target_atr_mult),
+      max_bars: Number(scalpTrainForm.max_bars),
+      spread: Number(scalpTrainForm.spread),
+      slippage_price: Number(scalpTrainForm.slippage_price),
+      commission_per_lot: Number(scalpTrainForm.commission_per_lot),
+      risk_per_trade_currency: Number(scalpTrainForm.risk_per_trade_currency),
+    }), 'Cost-aware scalp training started.')
+  }
+
+  async function refreshScalpShadow() {
+    const result = await runAction('scalp-shadow', async () => api.post('/api/training/scalp-shadow', {
+      symbol: trainingForm.symbol,
+      timeframe: trainingForm.timeframe,
+      source: trainingForm.source,
+    }), 'Scalp shadow inference recorded.')
+    if (result) setScalpShadow(await safe(api.get('/api/training/scalp-shadow'), scalpShadow))
+  }
+
   async function compileEa() {
     const result = await runAction('compile', () => api.post('/api/backtests/compile', { install: true }), 'Compilation completed.')
     if (result) setCompileResult(result)
   }
 
-  async function importBrokerAudit() {
-    const result = await runAction('import-broker-audit', () => api.post('/api/broker-audit/import', {}), 'Broker audit import checked.')
+  async function importBrokerAudit(allowPartial = false) {
+    const result = await runAction(allowPartial ? 'import-partial-broker-audit' : 'import-broker-audit', () => api.post('/api/broker-audit/import', { allow_partial: allowPartial }), 'Broker audit import checked.')
     if (result) setBrokerAudit(await safe(api.get('/api/broker-audit/latest'), brokerAudit))
   }
 
@@ -1097,6 +1139,15 @@ function App() {
     })
   }
 
+  async function savePortfolioCaps() {
+    const result = await runAction('portfolio-caps', () => api.post('/api/risk/portfolio-caps', {
+      stop_risk_cap_percent: Number(portfolioCapsForm.stop_risk_cap_percent),
+      max_same_direction_usd_positions: Number(portfolioCapsForm.max_same_direction_usd_positions),
+      margin_utilization_warn_percent: Number(portfolioCapsForm.margin_utilization_warn_percent),
+    }), 'Portfolio visibility thresholds saved.')
+    if (result) setPortfolioRisk(result)
+  }
+
   function updateCatastrophicOverride(enabled) {
     requestConfirmation({
       eyebrow: 'Manual liquidity-sweep exception',
@@ -1129,7 +1180,8 @@ function App() {
   const marketCoverage = trainingStatus?.coverage?.market_bars || []
   const macroCoverage = trainingStatus?.coverage?.macro_series || []
   const calendarCoverage = trainingStatus?.coverage?.economic_events || []
-  const latestTrainingRun = trainingRuns[0] || trainingStatus?.latest_run || null
+  const directionalTrainingRuns = trainingRuns.filter((run) => run.metrics?.walk_forward)
+  const latestTrainingRun = directionalTrainingRuns[0] || (trainingStatus?.latest_run?.metrics?.walk_forward ? trainingStatus.latest_run : null)
   const latestTrainingAggregate = latestTrainingRun?.metrics?.walk_forward?.aggregate || {}
   const topTrainingFeatures = latestTrainingRun?.metrics?.top_permutation_features || []
   const trainingBalancedAccuracy = numericValue(latestTrainingAggregate.balanced_accuracy_mean)
@@ -1944,10 +1996,11 @@ function App() {
                   <Field label="Symbol"><input required name="training-symbol" autoComplete="off" spellCheck={false} value={trainingForm.symbol} onChange={(e) => setTrainingForm({ ...trainingForm, symbol: e.target.value })} /></Field>
                   <Field label="Timeframe"><select name="training-timeframe" autoComplete="off" value={trainingForm.timeframe} onChange={(e) => setTrainingForm({ ...trainingForm, timeframe: e.target.value })}>{RESEARCH_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 </div>
-                <Field label="Market Sources" hint="Comma-separated: yahoo,biquote,dukascopy,stooq. Yahoo maps XAUUSD to GC=F futures."><input name="market-sources" autoComplete="off" spellCheck={false} value={trainingForm.market_sources} onChange={(e) => setTrainingForm({ ...trainingForm, market_sources: e.target.value })} /></Field>
+                <Field label="Market Sources" hint="Comma-separated: mt5,yahoo,biquote,dukascopy,stooq. Prefer mt5 after exporting broker bars; Yahoo maps XAUUSD to GC=F futures."><input name="market-sources" autoComplete="off" spellCheck={false} value={trainingForm.market_sources} onChange={(e) => setTrainingForm({ ...trainingForm, market_sources: e.target.value })} /></Field>
                 <label className="checkbox"><input type="checkbox" checked={trainingForm.include_macro} onChange={(e) => setTrainingForm({ ...trainingForm, include_macro: e.target.checked })} /> <span>Include FRED, ECB, BLS, SPDR holdings, and CFTC positioning data</span></label>
                 <label className="checkbox"><input type="checkbox" checked={trainingForm.include_calendar} onChange={(e) => setTrainingForm({ ...trainingForm, include_calendar: e.target.checked })} /> <span>Include public economic calendar data</span></label>
                 <button type="submit" className="primary" disabled={busy === 'ingest-training'}>{busy === 'ingest-training' ? 'Starting…' : 'Start Data Ingestion'}</button>
+                <p className="muted-text">For broker-specific training, compile <span translate="no">MoneyMoreExportBars.mq5</span>, close MT5, run <span translate="no">python tools/run_mt5_bar_export.py</span>, then include <strong>mt5</strong> in Market Sources. Use <span translate="no">--server-tz eu-dst</span> or <span translate="no">fixed</span> if the broker does not use the default GMT+2/US-DST model. This uses exact broker bars rather than Yahoo/proxy prices.</p>
               </form>
 
               <form className="panel form" onSubmit={startTrainingRun}>
@@ -1959,7 +2012,7 @@ function App() {
                   <Pill tone="warn">Research only</Pill>
                 </div>
                 <div className="form-row">
-                  <Field label="Training Source"><select name="training-source" autoComplete="off" value={trainingForm.source} onChange={(e) => setTrainingForm({ ...trainingForm, source: e.target.value })}>{['yahoo', 'biquote', 'dukascopy', 'stooq'].map((source) => <option key={source}>{source}</option>)}</select></Field>
+                  <Field label="Training Source"><select name="training-source" autoComplete="off" value={trainingForm.source} onChange={(e) => setTrainingForm({ ...trainingForm, source: e.target.value })}>{['mt5', 'yahoo', 'biquote', 'dukascopy', 'stooq'].map((source) => <option key={source}>{source}</option>)}</select></Field>
                   <Field label="Horizon Bars"><input name="horizon-bars" type="number" min="4" max="256" inputMode="numeric" autoComplete="off" value={trainingForm.horizon_bars} onChange={(e) => setTrainingForm({ ...trainingForm, horizon_bars: e.target.value })} /></Field>
                 </div>
                 <Field label="Minimum Rows"><input name="minimum-rows" type="number" min="240" max="100000" inputMode="numeric" autoComplete="off" value={trainingForm.min_rows} onChange={(e) => setTrainingForm({ ...trainingForm, min_rows: e.target.value })} /></Field>
@@ -1975,6 +2028,42 @@ function App() {
                 )}
                 <p className="muted-text">Default horizon 16 means the model predicts the direction approximately four hours ahead on M15. Validation uses time-ordered folds with a matching purge gap.</p>
               </form>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Scalp Shadow Mode</h2>
+                    <p>Cost-aware scalp model output recorded for observation only — never executable instructions.</p>
+                  </div>
+                  <Pill tone={scalpShadow?.latest?.validation_edge ? 'warn' : 'muted'}>{scalpShadow?.latest ? 'shadow only' : 'no model'}</Pill>
+                </div>
+                {scalpShadow?.latest ? (
+                  <>
+                    <dl className="kv">
+                      <div><dt>Shadow bias</dt><dd>{scalpShadow.latest.shadow_bias}</dd></div>
+                      <div><dt>Raw model signal</dt><dd>{scalpShadow.latest.raw_model_signal || scalpShadow.latest.raw_signal}</dd></div>
+                      <div><dt>Long / short probability</dt><dd>{formatPercent((scalpShadow.latest.probability_long ?? 0) * 100)} / {formatPercent((scalpShadow.latest.probability_short ?? 0) * 100)}</dd></div>
+                      <div><dt>Risk multiplier</dt><dd>0.00 — observation only</dd></div>
+                      <div><dt>Data bar</dt><dd translate="no">{formatEventTime(scalpShadow.latest.bar_timestamp)}</dd></div>
+                      <div><dt>Validation edge</dt><dd>{scalpShadow.latest.validation_edge ? 'passed strict research screen' : 'not proven'}</dd></div>
+                    </dl>
+                    <p className="muted-text">Even when the validation screen passes, this remains shadow mode. Activation requires explicit owner approval after broker-data validation and successful shadow/demo evidence.</p>
+                  </>
+                ) : <EmptyState title="No scalp shadow artifact">Run a scalp training job; completed runs now save a shadow-only model artifact. Refresh inference after training finishes.</EmptyState>}
+                <div className="form-row">
+                  <Field label="Stop ATR ×"><input type="number" step="0.1" min="0.1" max="5" value={scalpTrainForm.stop_atr_mult} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, stop_atr_mult: e.target.value })} /></Field>
+                  <Field label="Target ATR ×"><input type="number" step="0.1" min="0.1" max="5" value={scalpTrainForm.target_atr_mult} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, target_atr_mult: e.target.value })} /></Field>
+                </div>
+                <div className="form-row">
+                  <Field label="Spread cost"><input type="number" step="0.01" min="0" value={scalpTrainForm.spread} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, spread: e.target.value })} /></Field>
+                  <Field label="Slippage / side"><input type="number" step="0.01" min="0" value={scalpTrainForm.slippage_price} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, slippage_price: e.target.value })} /></Field>
+                </div>
+                <Field label="Commission / lot round trip" hint="Use observed broker commission only. If unknown, keep a conservative nonzero estimate and treat the result as unproven."><input type="number" step="0.5" min="0" value={scalpTrainForm.commission_per_lot} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, commission_per_lot: e.target.value })} /></Field>
+                <div className="button-row">
+                  <button type="button" className="primary" onClick={startScalpTraining} disabled={busy === 'scalp-train'}>{busy === 'scalp-train' ? 'Starting…' : 'Start Scalp Training'}</button>
+                  <button type="button" onClick={refreshScalpShadow} disabled={busy === 'scalp-shadow'}>{busy === 'scalp-shadow' ? 'Recording…' : 'Refresh Shadow Inference'}</button>
+                </div>
+              </section>
 
               <section className="panel">
                 <div className="panel-header">
@@ -2273,6 +2362,51 @@ function App() {
               </div>
             </section>
 
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Portfolio & Correlation Exposure</h2>
+                  <p>Account-wide open-risk visibility across symbols, USD direction, margin use, and stored H1 return correlations.</p>
+                </div>
+                <Pill tone={portfolioRisk?.warnings?.some((item) => item.severity === 'critical') ? 'bad' : portfolioRisk?.warnings?.length ? 'warn' : 'good'}>{portfolioRisk?.available ? `${portfolioRisk?.portfolio?.open_positions || 0} open` : 'waiting'}</Pill>
+              </div>
+              {portfolioRisk?.available ? (
+                <>
+                  <div className="stats-grid compact-stats">
+                    <Card title="Estimated Stop Risk" value={formatAccountMoney(portfolioRisk.portfolio?.estimated_stop_risk)} detail={`${formatPercent(portfolioRisk.portfolio?.estimated_stop_risk_percent ?? 0)} of equity · cap ${formatPercent(portfolioRisk.configured_caps?.stop_risk_cap_percent ?? 3)}`} tone={(portfolioRisk.portfolio?.estimated_stop_risk_percent ?? 0) > (portfolioRisk.configured_caps?.stop_risk_cap_percent ?? 3) ? 'warn' : 'neutral'} />
+                    <Card title="Unprotected Positions" value={portfolioRisk.portfolio?.unprotected_positions ?? 0} detail="No measurable protective stop risk" tone={(portfolioRisk.portfolio?.unprotected_positions ?? 0) ? 'warn' : 'good'} />
+                    <Card title="USD Direction" value={`${portfolioRisk.portfolio?.long_usd_positions ?? 0}/${portfolioRisk.portfolio?.short_usd_positions ?? 0}`} detail="long USD / short USD positions" tone={Math.max(portfolioRisk.portfolio?.long_usd_positions ?? 0, portfolioRisk.portfolio?.short_usd_positions ?? 0) > (portfolioRisk.configured_caps?.max_same_direction_usd_positions ?? 2) ? 'warn' : 'neutral'} />
+                    <Card title="Margin Use" value={formatPercent(portfolioRisk.portfolio?.margin_utilization_percent ?? 0)} detail={`warning level ${formatPercent(portfolioRisk.configured_caps?.margin_utilization_warn_percent ?? 30)}`} tone={(portfolioRisk.portfolio?.margin_utilization_percent ?? 0) > (portfolioRisk.configured_caps?.margin_utilization_warn_percent ?? 30) ? 'warn' : 'neutral'} />
+                  </div>
+                  {portfolioRisk.warnings?.length ? (
+                    <div className="decision-list">{portfolioRisk.warnings.map((warning) => <article key={warning.message}><div className="record-heading"><strong>Portfolio warning</strong><Pill tone={warning.severity === 'critical' ? 'bad' : 'warn'}>{warning.severity}</Pill></div><p>{warning.message}</p></article>)}</div>
+                  ) : <p className="muted-text">No portfolio concentration, stop-risk, margin, or high-correlation warning is currently active.</p>}
+                  {portfolioRisk.portfolio?.symbol_exposure?.length ? (
+                    <div className="table-wrap">
+                      <table>
+                        <thead><tr><th scope="col">Symbol</th><th scope="col">Positions</th><th scope="col">Directions</th><th scope="col">Volume</th><th scope="col">Stop Risk</th><th scope="col">Floating</th></tr></thead>
+                        <tbody>{portfolioRisk.portfolio.symbol_exposure.map((item) => <tr key={item.symbol}><td data-label="Symbol"><strong translate="no">{item.symbol}</strong></td><td data-label="Positions">{item.positions}</td><td data-label="Directions">{item.directions.join(', ')}</td><td data-label="Volume">{item.volume}</td><td data-label="Stop Risk">{formatAccountMoney(item.estimated_stop_risk)}</td><td data-label="Floating"><Pill tone={item.floating_profit >= 0 ? 'good' : 'bad'}>{formatSignedAccountMoney(item.floating_profit)}</Pill></td></tr>)}</tbody>
+                      </table>
+                    </div>
+                  ) : null}
+                  {portfolioRisk.portfolio?.return_correlations?.length ? (
+                    <div className="decision-list">
+                      {portfolioRisk.portfolio.return_correlations.slice(0, 4).map((pair) => <article key={`${pair.left}-${pair.right}`}><div className="record-heading"><strong translate="no">{pair.left} / {pair.right}</strong><Pill tone={Math.abs(pair.correlation) >= 0.75 ? 'warn' : 'muted'}>{pair.correlation >= 0 ? '+' : ''}{pair.correlation}</Pill></div><small>H1 return correlation · {pair.overlap_bars} overlapping bars</small></article>)}
+                    </div>
+                  ) : <p className="muted-text">Statistical correlations appear when overlapping stored H1 broker/public bars are available for the open symbols. Directional USD clustering remains visible without them.</p>}
+                  <div className="form-row">
+                    <Field label="Stop-Risk Cap %"><input type="number" step="0.5" min="0.5" max="25" value={portfolioCapsForm.stop_risk_cap_percent} onChange={(e) => setPortfolioCapsForm({ ...portfolioCapsForm, stop_risk_cap_percent: e.target.value })} /></Field>
+                    <Field label="Same-Direction USD Cap"><input type="number" min="1" max="10" value={portfolioCapsForm.max_same_direction_usd_positions} onChange={(e) => setPortfolioCapsForm({ ...portfolioCapsForm, max_same_direction_usd_positions: e.target.value })} /></Field>
+                    <Field label="Margin Warning %"><input type="number" step="1" min="1" max="90" value={portfolioCapsForm.margin_utilization_warn_percent} onChange={(e) => setPortfolioCapsForm({ ...portfolioCapsForm, margin_utilization_warn_percent: e.target.value })} /></Field>
+                  </div>
+                  <button type="button" onClick={savePortfolioCaps} disabled={busy === 'portfolio-caps'}>{busy === 'portfolio-caps' ? 'Saving…' : 'Save Visibility Thresholds'}</button>
+                  <p className="muted-text">Current enforcement is visibility-only: these thresholds generate warnings but do not yet rewrite bot risk automatically. Stop-risk estimates use broker tick value telemetry after the updated EA is reloaded.</p>
+                </>
+              ) : (
+                <EmptyState title="Waiting for EA account positions">Attach or reload the updated EA. Portfolio exposure appears when MoneyMore_trades.json is written; positions without stops will be flagged instead of assigned fabricated risk.</EmptyState>
+              )}
+            </section>
+
             <section className="panel">
               <div className="panel-header">
                 <div>
@@ -2466,7 +2600,7 @@ function App() {
         {tab === 'broker' && (
           <section className="page-grid" aria-label="Broker data audit and cost intelligence">
             <div className="stats-grid">
-              <Card title="Audit" value={brokerAudit?.available ? 'Imported' : 'Missing'} detail={brokerAudit?.available ? `${brokerAudit.symbol_count} symbols · ${brokerAuditRun.row_count || 0} rows` : 'No broker audit in database'} tone={brokerAudit?.available ? 'good' : 'warn'} />
+              <Card title="Audit" value={brokerAudit?.available ? (brokerAuditRun.completed ? 'Imported' : 'Partial') : 'Missing'} detail={brokerAudit?.available ? `${brokerAudit.symbol_count} symbols · ${brokerAuditRun.row_count || 0} rows · ${brokerAuditRun.completion_state || 'unknown'}` : 'No broker audit in database'} tone={brokerAudit?.available ? (brokerAuditRun.completed ? 'good' : 'warn') : 'warn'} />
               <Card title="XAUUSD Spread P95" value={formatNumber(xauAuditSymbol?.tick_quality?.spread_p95_pts, 1)} detail="points in the sampled recent broker ticks" tone={numericValue(xauAuditSymbol?.tick_quality?.spread_p95_pts) !== null ? 'neutral' : 'muted'} />
               <Card title="XAUUSD M1 Bars" value={formatNumber(xauAuditSymbol?.history_depth?.m1_copied, 0)} detail={xauAuditSymbol?.history_depth?.m1_first ? `since ${xauAuditSymbol.history_depth.m1_first}` : 'broker history depth unavailable'} />
               <Card title="Commission / lot" value={formatNumber(xauAuditSymbol?.commission?.commission_per_lot_per_side, 2)} detail="observed per side from deal history when available" />
@@ -2478,7 +2612,10 @@ function App() {
                   <h2>Broker Audit Import</h2>
                   <p>Read-only terminal audit used to replace modeled costs with broker-specific facts.</p>
                 </div>
-                <button type="button" className="primary" onClick={importBrokerAudit} disabled={busy === 'import-broker-audit'}>{busy === 'import-broker-audit' ? 'Importing…' : 'Import Audit'}</button>
+                <div className="button-row">
+                  <button type="button" className="primary" onClick={() => importBrokerAudit(false)} disabled={busy === 'import-broker-audit'}>{busy === 'import-broker-audit' ? 'Importing…' : 'Import Audit'}</button>
+                  <button type="button" onClick={() => importBrokerAudit(true)} disabled={busy === 'import-partial-broker-audit'}>{busy === 'import-partial-broker-audit' ? 'Importing…' : 'Import Partial'}</button>
+                </div>
               </div>
               {!brokerAudit?.available ? (
                 <EmptyState title="No broker audit imported">
@@ -2495,6 +2632,12 @@ function App() {
                     <div><dt>Terminal connected</dt><dd>{brokerAuditRun.connected ? 'yes' : 'no'}</dd></div>
                     <div><dt>Audit source</dt><dd><small translate="no">{brokerAuditRun.source_path}</small></dd></div>
                   </dl>
+                  {!brokerAuditRun.completed ? (
+                    <div className="error-banner" role="status">
+                      <strong>Partial audit snapshot</strong>
+                      <span>This import has no DONE marker. Treat missing sections as unknown, rerun the audit to completion, and do not use the snapshot alone for final cost assumptions.</span>
+                    </div>
+                  ) : null}
                   {brokerQualityAlerts.length ? (
                     <div className="error-banner" role="status">
                       <strong>Data-quality warnings</strong>

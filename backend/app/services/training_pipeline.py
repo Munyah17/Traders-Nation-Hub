@@ -567,12 +567,18 @@ def latest_model_path(symbol: str | None = None, timeframe: str | None = None, s
         clauses.append("source=?")
         params.append(source)
     found = rows(
-        f"SELECT model_path FROM training_runs WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT 1",
+        f"SELECT model_path FROM training_runs WHERE {' AND '.join(clauses)} ORDER BY id DESC LIMIT 30",
         tuple(params),
     )
-    if not found:
-        raise RuntimeError("no completed trained model is available")
-    return found[0]["model_path"]
+    for item in found:
+        path = item.get("model_path") or ""
+        try:
+            artifact = joblib.load(path)
+            if isinstance(artifact, dict) and "model" in artifact and "metadata" in artifact:
+                return path
+        except Exception:
+            continue
+    raise RuntimeError("no completed directional trained model is available")
 
 
 def predict_latest(

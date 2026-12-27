@@ -222,6 +222,8 @@ CREATE TABLE IF NOT EXISTS broker_audit_runs (
     connected INTEGER NOT NULL DEFAULT 0,
     max_bars INTEGER NOT NULL DEFAULT 0,
     row_count INTEGER NOT NULL DEFAULT 0,
+    completed INTEGER NOT NULL DEFAULT 0,
+    completion_state TEXT NOT NULL DEFAULT 'unknown',
     account_payload TEXT NOT NULL DEFAULT '{}'
 );
 
@@ -237,6 +239,27 @@ CREATE TABLE IF NOT EXISTS broker_audit_rows (
 
 CREATE INDEX IF NOT EXISTS idx_broker_audit_rows_run
     ON broker_audit_rows(run_id,section,symbol);
+
+CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    model_path TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    source TEXT NOT NULL,
+    bar_timestamp TEXT NOT NULL,
+    probability_long REAL NOT NULL,
+    probability_short REAL NOT NULL,
+    raw_signal TEXT NOT NULL,
+    shadow_bias TEXT NOT NULL,
+    validation_edge INTEGER NOT NULL DEFAULT 0,
+    execution_mode TEXT NOT NULL DEFAULT 'shadow_only',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(model_path,bar_timestamp)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scalp_shadow_lookup
+    ON scalp_shadow_predictions(symbol,timeframe,source,bar_timestamp);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -273,6 +296,11 @@ def init_db() -> None:
             conn.execute("ALTER TABLE bots ADD COLUMN float_shield_percent REAL NOT NULL DEFAULT 1.5")
         if "micro_scalp_ack" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN micro_scalp_ack INTEGER NOT NULL DEFAULT 0")
+        audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(broker_audit_runs)")}
+        if "completed" not in audit_columns:
+            conn.execute("ALTER TABLE broker_audit_runs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+        if "completion_state" not in audit_columns:
+            conn.execute("ALTER TABLE broker_audit_runs ADD COLUMN completion_state TEXT NOT NULL DEFAULT 'unknown'")
         decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_decisions)")}
         decision_migrations = [
             ("provider", "ALTER TABLE ai_decisions ADD COLUMN provider TEXT NOT NULL DEFAULT ''"),

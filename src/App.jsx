@@ -990,6 +990,7 @@ function App() {
   const mainRef = useRef(null)
   const [tab, setTab] = useState(tabFromLocation)
   const [sidebarOpen, setSidebarOpen] = useState(false)
+  const [desktopLayout, setDesktopLayout] = useState(() => window.matchMedia('(min-width: 1181px)').matches)
   const [paused, setPaused] = useState(false)
   const [noticeHovered, setNoticeHovered] = useState(false)
   const [confirmation, setConfirmation] = useState(null)
@@ -1292,12 +1293,13 @@ function App() {
 
   useEffect(() => {
     const desktopMedia = window.matchMedia('(min-width: 1181px)')
-    const closeOnDesktop = () => {
+    const syncDesktopLayout = () => {
+      setDesktopLayout(desktopMedia.matches)
       if (desktopMedia.matches) setSidebarOpen(false)
     }
-    closeOnDesktop()
-    desktopMedia.addEventListener('change', closeOnDesktop)
-    return () => desktopMedia.removeEventListener('change', closeOnDesktop)
+    syncDesktopLayout()
+    desktopMedia.addEventListener('change', syncDesktopLayout)
+    return () => desktopMedia.removeEventListener('change', syncDesktopLayout)
   }, [])
 
   useEffect(() => {
@@ -2074,7 +2076,7 @@ function App() {
           <span>Menu</span>
         </button>
         <span className="mobile-appbar-actions">
-          <ThemeToggle />
+          {!desktopLayout && <ThemeToggle />}
           <span className="mobile-appbar-avatar" role="img" aria-label="Profile"><ProfileIcon /></span>
         </span>
       </header>
@@ -2090,7 +2092,7 @@ function App() {
             <span className="refresh-meta">{lastUpdated ? `Updated ${formatTimestamp(lastUpdated)}` : 'Not updated yet'}</span>
             <button type="button" onClick={() => setPaused((current) => !current)}>{paused ? 'Resume Updates' : 'Pause Updates'}</button>
             <button type="button" className="secondary" onClick={refreshNow} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Data'}</button>
-            <ThemeToggle />
+            {desktopLayout && <ThemeToggle />}
           </div>
         </header>
 

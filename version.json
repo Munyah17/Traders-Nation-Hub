@@ -1,16 +1,24 @@
 {
-  "version": "0.0.42",
+  "version": "0.0.43",
   "increment": "0.0.1",
-  "buildCount": 42,
-  "updatedAt": "2026-12-28T15:41:37.278Z",
+  "buildCount": 43,
+  "updatedAt": "2026-12-28T15:54:03.944Z",
   "history": [
     {
-      "version": "0.0.42",
+      "version": "0.0.43",
       "commit": null,
-      "date": "2026-12-28T15:41:37.278Z",
+      "date": "2026-12-28T15:54:03.944Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.42",
+      "commit": "a6bf8fd",
+      "date": "2026-12-28T17:41:37+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Clean mobile header: hamburger, theme switcher, profile avatar only"
     },
     {
       "version": "0.0.41",

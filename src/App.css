@@ -1391,7 +1391,7 @@ summary:hover {
     border: 1px solid var(--border);
     border-radius: 50%;
     color: var(--muted);
-    background: var(--panel);
+    background: var(--surface);
   }
 
   .mobile-appbar-avatar svg {

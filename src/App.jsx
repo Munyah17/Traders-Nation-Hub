@@ -1,4 +1,4 @@
-import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Children, cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
@@ -321,14 +321,20 @@ function Pill({ children, tone = 'neutral' }) {
 function Field({ label, children, hint, className = '' }) {
   const generatedId = useId()
   const hintId = useId()
-  const childProps = children?.props || {}
+  const childArray = Children.toArray(children)
+  const controlIndex = childArray.findIndex((child) => isValidElement(child) && ['input', 'select', 'textarea'].includes(child.type))
+  const control = controlIndex >= 0 ? childArray[controlIndex] : null
+  const childProps = control?.props || {}
   const controlId = childProps.id || generatedId
   const describedBy = [childProps['aria-describedby'], hint ? hintId : null].filter(Boolean).join(' ') || undefined
+  const renderedChildren = controlIndex >= 0
+    ? childArray.map((child, index) => (index === controlIndex ? cloneElement(control, { id: controlId, 'aria-describedby': describedBy }) : child))
+    : childArray
 
   return (
     <div className={`field${className ? ` ${className}` : ''}`}>
       <label className="field-label" htmlFor={controlId}>{label}</label>
-      {cloneElement(children, { id: controlId, 'aria-describedby': describedBy })}
+      {renderedChildren}
       {hint ? <small id={hintId} className="field-hint">{hint}</small> : null}
     </div>
   )

@@ -468,7 +468,9 @@ button.danger:hover:not(:disabled) {
 .stats-grid {
   display: grid;
   grid-column: 1 / -1;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  /* auto-fit lets cards wrap instead of crushing when the grid lives inside a
+     narrow panel column; on a full-width row it still resolves to four across */
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: 14px;
 }
 
@@ -1372,7 +1374,8 @@ summary:hover {
 }
 
 @media (max-width: 900px) {
-  .stats-grid,
+  /* .stats-grid is intentionally absent here: its auto-fit columns already
+     adapt to the available width at tablet sizes */
   .readiness-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -1689,6 +1692,11 @@ dialog::backdrop {
   margin: 10px 0 14px;
 }
 
+.report-risk-banner {
+  max-width: none;
+  margin: 0 0 18px;
+}
+
 .report-symbol-summary {
   margin-bottom: 16px;
 }
@@ -1790,6 +1798,9 @@ dialog::backdrop {
   }
 
   .table-wrap caption {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
     border: 1px solid var(--border);
     border-bottom: 0;
     border-radius: var(--radius-md) var(--radius-md) 0 0;
@@ -2320,5 +2331,27 @@ dialog::backdrop {
 
   .chat-thread {
     max-height: none;
+  }
+}
+
+/* --- Event trading evidence layout --- */
+
+/* separates the full-width evidence row from the two-column controls above it */
+.events-evidence {
+  margin-top: 18px;
+}
+
+/* long tester report ids must wrap inside their cells instead of forcing the
+   table wider than the panel */
+.events-evidence td strong,
+.events-evidence td small {
+  overflow-wrap: anywhere;
+}
+
+/* evidence panels are data-dense; let them use the full row on narrow screens
+   without the two-column compression they had before */
+@media (max-width: 900px) {
+  .events-evidence {
+    margin-top: 14px;
   }
 }

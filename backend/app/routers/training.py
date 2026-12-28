@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import statistics
@@ -307,6 +308,16 @@ def scalp_validation_edge(result: dict) -> bool:
     return walk_forward_pass and holdout_pass
 
 
+def frame_data_hash(frame) -> str:
+    hasher = hashlib.sha256()
+    if "timestamp" in frame:
+        hasher.update(frame["timestamp"].astype("int64").to_numpy().tobytes())
+    price_columns = [column for column in ("open", "high", "low", "close", "volume", "tick_volume") if column in frame]
+    if price_columns:
+        hasher.update(frame[price_columns].to_numpy(dtype=float, copy=True).tobytes())
+    return hasher.hexdigest()
+
+
 def write_scalp_shadow_artifact(
     *,
     payload: ScalpTrainRequest,
@@ -353,6 +364,8 @@ def write_scalp_shadow_artifact(
         "folds": len(result.get("folds") or []),
         "created_at": created.isoformat().replace("+00:00", "Z"),
         "training_rows": len(frame),
+        "training_scope": "final artifact refit on the full frame after validation; validation evidence comes from walk-forward folds and the frozen pre-holdout twin",
+        "data_sha256": frame_data_hash(frame),
         "data_start": frame["timestamp"].iloc[0].isoformat(),
         "data_end": frame["timestamp"].iloc[-1].isoformat(),
         "warning": "Shadow inference only. Never route this artifact directly into live orders without broker-data validation and successful shadow/demo forward evidence.",

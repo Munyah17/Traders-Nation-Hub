@@ -934,9 +934,11 @@ function App() {
     target_atr_mult: 0.8,
     max_bars: 12,
     spread: 0.30,
+    spread_stress: 0,
     slippage_price: 0.05,
     commission_per_lot: 7.0,
     risk_per_trade_currency: 1.0,
+    holdout_bars: 0,
   })
   const [portfolioCapsForm, setPortfolioCapsForm] = useState({ stop_risk_cap_percent: 3, max_same_direction_usd_positions: 2, margin_utilization_warn_percent: 30 })
   const [backtestForm, setBacktestForm] = useState({
@@ -1529,9 +1531,11 @@ function App() {
       target_atr_mult: Number(scalpTrainForm.target_atr_mult),
       max_bars: Number(scalpTrainForm.max_bars),
       spread: Number(scalpTrainForm.spread),
+      spread_stress: Number(scalpTrainForm.spread_stress),
       slippage_price: Number(scalpTrainForm.slippage_price),
       commission_per_lot: Number(scalpTrainForm.commission_per_lot),
       risk_per_trade_currency: Number(scalpTrainForm.risk_per_trade_currency),
+      holdout_bars: Number(scalpTrainForm.holdout_bars),
     }), 'Cost-aware scalp training started.')
   }
 
@@ -1781,6 +1785,22 @@ function App() {
     ...group,
     avgLossPerLosingTrade: group.lossTrades ? group.grossLoss / group.lossTrades : null,
   })).sort((a, b) => a.netProfit - b.netProfit)
+  const testerReportRiskOvershoots = testerReports.filter((report) => {
+    const deposit = numericValue(report.initial_deposit)
+    const riskPercent = numericValue(report.risk_percent)
+    const largestLoss = Math.abs(numericValue(report.largest_loss_trade) ?? 0)
+    if (!deposit || !riskPercent || !largestLoss) return false
+    return largestLoss > (deposit * riskPercent / 100) * 1.05
+  })
+  const overshootsWithoutFlattenInputs = testerReportRiskOvershoots.filter((report) => numericValue(report.scalp_flatten_minutes) === null).length
+  const worstReportRiskOvershoot = testerReportRiskOvershoots.reduce((worst, report) => {
+    const deposit = numericValue(report.initial_deposit) ?? 0
+    const riskPercent = numericValue(report.risk_percent) ?? 0
+    const budget = deposit * riskPercent / 100
+    const largestLoss = Math.abs(numericValue(report.largest_loss_trade) ?? 0)
+    const ratio = budget > 0 ? largestLoss / budget : 0
+    return ratio > (worst?.ratio ?? 0) ? { report, budget, largestLoss, ratio } : worst
+  }, null)
   const eventGateReports = testerReports
     .filter((report) => report.id.startsWith('event_gate') || report.id.startsWith('event_nfp'))
     .sort((a, b) => a.id.localeCompare(b.id))
@@ -2132,6 +2152,7 @@ function App() {
         )}
 
         {tab === 'events' && (
+          <>
           <section className="two-column" aria-label="Volatile event trading controls">
             <div className="stack">
               <section className="panel">
@@ -2192,76 +2213,6 @@ function App() {
                   ))}
                   {!eventApprovals.length && <EmptyState title="No approvals yet">Review an event analysis before creating the first explicit approval.</EmptyState>}
                 </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Event Profit Evidence</h2>
-                    <p>Real account outcomes attributed to approved volatile-event windows. This measures results; it does not prove a future edge.</p>
-                  </div>
-                  <Pill tone={signedTone(eventOutcomes?.totals?.net_profit)}>{eventOutcomes?.totals?.events_with_trades || 0} events with trades</Pill>
-                </div>
-                <div className="stats-grid">
-                  <Card title="Event Net Profit" value={formatSignedAccountMoney(eventOutcomes?.totals?.net_profit)} detail="tagged plus time-window-inferred trades" tone={signedTone(eventOutcomes?.totals?.net_profit)} />
-                  <Card title="Tagged Trades" value={eventOutcomes?.totals?.tagged_trades ?? '—'} detail="exact |EV order-comment attribution" />
-                  <Card title="Wins" value={eventOutcomes?.totals?.wins ?? '—'} detail={`${eventOutcomes?.totals?.losses ?? 0} losses`} />
-                  <Card title="Trades Report" value={eventOutcomes?.available ? 'Live' : 'Unavailable'} detail={eventOutcomes?.available ? 'terminal history loaded' : 'waiting for EA report'} tone={eventOutcomes?.available ? 'good' : 'warn'} />
-                </div>
-                {eventOutcomes?.note && <p className="muted-text">{eventOutcomes.note}</p>}
-                <div className="decision-list">
-                  {(eventOutcomes?.events || []).filter((item) => item.tagged?.trades || item.window_inferred?.trades).map((item) => (
-                    <article key={`${item.event_source}:${item.event_id}`}>
-                      <div className="record-heading">
-                        <strong>{item.event_title}</strong>
-                        <Pill tone={signedTone(item.net_profit)}>{formatSignedAccountMoney(item.net_profit)}</Pill>
-                      </div>
-                      <small>{formatEventTime(item.event_timestamp)} · {item.symbol} · tagged {item.tagged?.trades || 0} · inferred {item.window_inferred?.trades || 0}</small>
-                      <div className="metric-strip" role="group" aria-label="Event outcome breakdown">
-                        <span>Tagged net <strong>{formatSignedAccountMoney(item.tagged?.net_profit)}</strong></span>
-                        <span>Inferred net <strong>{formatSignedAccountMoney(item.window_inferred?.net_profit)}</strong></span>
-                        <span>Wins/Losses <strong>{(item.tagged?.wins || 0) + (item.window_inferred?.wins || 0)}/{(item.tagged?.losses || 0) + (item.window_inferred?.losses || 0)}</strong></span>
-                      </div>
-                    </article>
-                  ))}
-                  {eventOutcomes && !(eventOutcomes.events || []).some((item) => item.tagged?.trades || item.window_inferred?.trades) && <EmptyState title="No event trades attributed yet">Approved events have not produced attributed trades in the EA report.</EmptyState>}
-                </div>
-              </section>
-
-              <section className="panel">
-                <div className="panel-header">
-                  <div>
-                    <h2>Event Gate Backtests</h2>
-                    <p>Small-sample mechanics validation for the NFP/event gate. These reports validate behavior; they do not prove a profitable event edge.</p>
-                  </div>
-                  <Pill tone={positiveEventGateReports ? 'warn' : 'bad'}>{positiveEventGateReports}/{eventGateReports.length || 0} positive</Pill>
-                </div>
-                <div className="stats-grid">
-                  <Card title="Best Reported Net" value={formatSignedAccountMoney(bestEventGateReport?.net_profit)} detail={bestEventGateReport ? bestEventGateReport.id : 'No event-gate report'} tone={signedTone(bestEventGateReport?.net_profit)} />
-                  <Card title="Validation Reports" value={eventGateReports.length || '—'} detail="includes overlapping mechanics variants; do not sum them" />
-                  <Card title="Event Edge" value="Unproven" detail="samples are small, mixed, and mostly negative" tone="warn" />
-                </div>
-                {eventGateReports.length ? (
-                  <div className="table-wrap">
-                    <table>
-                      <caption>Volatile-event gate Strategy Tester evidence; overlapping variants are not additive</caption>
-                      <thead>
-                        <tr><th scope="col">Report</th><th scope="col">Net Profit</th><th scope="col">PF</th><th scope="col">Trades</th><th scope="col">Window</th></tr>
-                      </thead>
-                      <tbody>
-                        {eventGateReports.map((report) => (
-                          <tr key={report.id}>
-                            <td data-label="Report" translate="no"><strong>{report.id}</strong><br /><small>{report.symbol} {report.timeframe}</small></td>
-                            <td data-label="Net Profit" className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
-                            <td data-label="PF">{report.profit_factor ?? '—'}</td>
-                            <td data-label="Trades">{report.total_trades ?? '—'}</td>
-                            <td data-label="Window" translate="no"><small>{report.date_from} → {report.date_to}</small></td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                ) : <EmptyState title="No event-gate backtests found">Run event-gate validation before relying on volatile-event trading.</EmptyState>}
               </section>
             </div>
 
@@ -2342,6 +2293,79 @@ function App() {
               </form>
             </div>
           </section>
+
+          <section className="page-grid events-evidence" aria-label="Volatile event outcome evidence">
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Event Profit Evidence</h2>
+                  <p>Real account outcomes attributed to approved volatile-event windows. This measures results; it does not prove a future edge.</p>
+                </div>
+                <Pill tone={signedTone(eventOutcomes?.totals?.net_profit)}>{eventOutcomes?.totals?.events_with_trades || 0} events with trades</Pill>
+              </div>
+              <div className="stats-grid">
+                <Card title="Event Net Profit" value={formatSignedAccountMoney(eventOutcomes?.totals?.net_profit)} detail="tagged plus time-window-inferred trades" tone={signedTone(eventOutcomes?.totals?.net_profit)} />
+                <Card title="Tagged Trades" value={eventOutcomes?.totals?.tagged_trades ?? '—'} detail="exact |EV order-comment attribution" />
+                <Card title="Wins" value={eventOutcomes?.totals?.wins ?? '—'} detail={`${eventOutcomes?.totals?.losses ?? 0} losses`} />
+                <Card title="Trades Report" value={eventOutcomes?.available ? 'Live' : 'Unavailable'} detail={eventOutcomes?.available ? 'terminal history loaded' : 'waiting for EA report'} tone={eventOutcomes?.available ? 'good' : 'warn'} />
+              </div>
+              {eventOutcomes?.note && <p className="muted-text">{eventOutcomes.note}</p>}
+              <div className="decision-list">
+                {(eventOutcomes?.events || []).filter((item) => item.tagged?.trades || item.window_inferred?.trades).map((item) => (
+                  <article key={`${item.event_source}:${item.event_id}`}>
+                    <div className="record-heading">
+                      <strong>{item.event_title}</strong>
+                      <Pill tone={signedTone(item.net_profit)}>{formatSignedAccountMoney(item.net_profit)}</Pill>
+                    </div>
+                    <small>{formatEventTime(item.event_timestamp)} · {item.symbol} · tagged {item.tagged?.trades || 0} · inferred {item.window_inferred?.trades || 0}</small>
+                    <div className="metric-strip" role="group" aria-label="Event outcome breakdown">
+                      <span>Tagged net <strong>{formatSignedAccountMoney(item.tagged?.net_profit)}</strong></span>
+                      <span>Inferred net <strong>{formatSignedAccountMoney(item.window_inferred?.net_profit)}</strong></span>
+                      <span>Wins/Losses <strong>{(item.tagged?.wins || 0) + (item.window_inferred?.wins || 0)}/{(item.tagged?.losses || 0) + (item.window_inferred?.losses || 0)}</strong></span>
+                    </div>
+                  </article>
+                ))}
+                {eventOutcomes && !(eventOutcomes.events || []).some((item) => item.tagged?.trades || item.window_inferred?.trades) && <EmptyState title="No event trades attributed yet">Approved events have not produced attributed trades in the EA report.</EmptyState>}
+              </div>
+            </section>
+
+            <section className="panel wide">
+              <div className="panel-header">
+                <div>
+                  <h2>Event Gate Backtests</h2>
+                  <p>Small-sample mechanics validation for the NFP/event gate. These reports validate behavior; they do not prove a profitable event edge.</p>
+                </div>
+                <Pill tone={positiveEventGateReports ? 'warn' : 'bad'}>{positiveEventGateReports}/{eventGateReports.length || 0} positive</Pill>
+              </div>
+              <div className="stats-grid">
+                <Card title="Best Reported Net" value={formatSignedAccountMoney(bestEventGateReport?.net_profit)} detail={bestEventGateReport ? bestEventGateReport.id : 'No event-gate report'} tone={signedTone(bestEventGateReport?.net_profit)} />
+                <Card title="Validation Reports" value={eventGateReports.length || '—'} detail="includes overlapping mechanics variants; do not sum them" />
+                <Card title="Event Edge" value="Unproven" detail="samples are small, mixed, and mostly negative" tone="warn" />
+              </div>
+              {eventGateReports.length ? (
+                <div className="table-wrap">
+                  <table>
+                    <caption>Volatile-event gate Strategy Tester evidence; overlapping variants are not additive</caption>
+                    <thead>
+                      <tr><th scope="col">Report</th><th scope="col">Net Profit</th><th scope="col">PF</th><th scope="col">Trades</th><th scope="col">Window</th></tr>
+                    </thead>
+                    <tbody>
+                      {eventGateReports.map((report) => (
+                        <tr key={report.id}>
+                          <td data-label="Report" translate="no"><strong>{report.id}</strong><br /><small>{report.symbol} {report.timeframe}</small></td>
+                          <td data-label="Net Profit" className={report.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(report.net_profit)}</td>
+                          <td data-label="PF">{report.profit_factor ?? '—'}</td>
+                          <td data-label="Trades">{report.total_trades ?? '—'}</td>
+                          <td data-label="Window" translate="no"><small>{report.date_from} → {report.date_to}</small></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <EmptyState title="No event-gate backtests found">Run event-gate validation before relying on volatile-event trading.</EmptyState>}
+            </section>
+          </section>
+          </>
         )}
 
         {tab === 'ai' && (
@@ -2612,6 +2636,10 @@ function App() {
                 <div className="form-row">
                   <Field label="Spread cost"><input type="number" step="0.01" min="0" value={scalpTrainForm.spread} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, spread: e.target.value })} /></Field>
                   <Field label="Slippage / side"><input type="number" step="0.01" min="0" value={scalpTrainForm.slippage_price} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, slippage_price: e.target.value })} /></Field>
+                </div>
+                <div className="form-row">
+                  <Field label="Spread stress" hint="Audit high percentile in price units; XAUUSD p95 examples were 0.17-0.46."><input type="number" step="0.01" min="0" value={scalpTrainForm.spread_stress} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, spread_stress: e.target.value })} /></Field>
+                  <Field label="Holdout bars" hint="Reserved final bars for a frozen-model holdout; use 0 only for exploratory scans."><input type="number" step="500" min="0" max="50000" value={scalpTrainForm.holdout_bars} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, holdout_bars: e.target.value })} /></Field>
                 </div>
                 <Field label="Commission / lot round trip" hint="Use observed broker commission only. If unknown, keep a conservative nonzero estimate and treat the result as unproven."><input type="number" step="0.5" min="0" value={scalpTrainForm.commission_per_lot} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, commission_per_lot: e.target.value })} /></Field>
                 <div className="button-row">
@@ -3073,6 +3101,17 @@ function App() {
               <Card title="Trades / Deals" value={`${formatNumber(testerReportTotals.totalTrades, 0)} / ${formatNumber(testerReportTotals.totalDeals, 0)}`} detail={`${testerReportTotals.positiveRuns} positive · ${testerReportTotals.negativeRuns} negative · ${testerReportTotals.flatRuns} flat runs`} tone={testerReportTotals.negativeRuns > testerReportTotals.positiveRuns ? 'warn' : 'neutral'} />
             </div>
             <p className="muted-text report-total-note">These totals are arithmetic sums across every stored report, not account P&L. Parameter sweeps and overlapping validation windows are counted as separate evidence and can double-count the same market period.</p>
+            {testerReportRiskOvershoots.length > 0 && (
+              <div className="error-banner report-risk-banner" role="status">
+                <strong>Loss-size warning</strong>
+                <span>
+                  {testerReportRiskOvershoots.length} stored {testerReportRiskOvershoots.length === 1 ? 'run has' : 'runs have'} a largest losing trade above the configured stop-risk budget.
+                  {worstReportRiskOvershoot ? ` Worst case: ${worstReportRiskOvershoot.report.id} lost ${formatAccountMoney(worstReportRiskOvershoot.largestLoss)} against an approximate ${formatAccountMoney(worstReportRiskOvershoot.budget)} risk budget (${worstReportRiskOvershoot.ratio.toFixed(1)}×).` : ''}
+                  {overshootsWithoutFlattenInputs ? ` ${overshootsWithoutFlattenInputs} of these reports do not have scalp/session-flatten inputs recorded, mostly because they are older validation artifacts. ` : ''}
+                  Stop losses can slip during session gaps, so inspect the order/deal detail before treating any symbol comparison as conclusive.
+                </span>
+              </div>
+            )}
             {testerReportSymbolTotals.length > 0 && (
               <div className="table-wrap report-symbol-summary">
                 <table>

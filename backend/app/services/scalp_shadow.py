@@ -6,12 +6,14 @@ written as executable trade instructions and must not bypass normal EA gates.
 """
 
 import json
+import subprocess
 from pathlib import Path
 
 import joblib
 import numpy as np
 import pandas as pd
 
+from ..config import PROJECT_ROOT
 from ..db import execute, row, rows
 from .scalp_training import BarrierSpec, ScalpCostModel, triple_barrier_outcomes
 from .training_pipeline import build_feature_frame, jsonable, load_bars, timeframe_minutes
@@ -189,6 +191,50 @@ def public_shadow_row(item: dict | None) -> dict | None:
     result.update({key: value for key, value in payload.items() if key not in result})
     result["validation_edge"] = bool(result.get("validation_edge"))
     return result
+
+
+def refresh_recent_mt5_bars(symbol: str, timeframe: str) -> dict:
+    script = PROJECT_ROOT / "tools" / "import_mt5_live_bars.py"
+    if not script.is_file():
+        return {"attempted": False, "ok": False, "error": "direct MT5 importer missing"}
+    try:
+        completed = subprocess.run(
+            ["py", "-3.13", str(script), "--symbols", symbol, "--timeframes", timeframe, "--bars", "300"],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=45,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"attempted": True, "ok": False, "error": str(exc)[:300]}
+    output = (completed.stdout or completed.stderr or "").strip()[:500]
+    return {"attempted": True, "ok": completed.returncode == 0, "output": output}
+
+
+def maintain_scalp_shadow() -> dict:
+    try:
+        model_path = latest_scalp_model_path()
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:300], "recorded": False}
+    artifact = load_scalp_artifact(model_path)
+    metadata = artifact.get("metadata") or {}
+    symbol = (metadata.get("symbol") or "XAUUSD").upper()
+    timeframe = (metadata.get("timeframe") or "M15").upper()
+    source = metadata.get("source") or "mt5"
+    import_result = None
+    if source == "mt5":
+        import_result = refresh_recent_mt5_bars(symbol, timeframe)
+    prediction = refresh_scalp_shadow(model_path=model_path, symbol=symbol, timeframe=timeframe, source=source)
+    outcomes = evaluate_pending_scalp_shadow()
+    return {
+        "ok": True,
+        "recorded": True,
+        "model_path": model_path,
+        "bar_timestamp": prediction.get("bar_timestamp"),
+        "raw_signal": prediction.get("raw_model_signal"),
+        "mt5_import": import_result,
+        "outcomes": outcomes,
+    }
 
 
 def artifact_barrier_cost(metadata: dict) -> tuple[BarrierSpec, ScalpCostModel]:

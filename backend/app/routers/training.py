@@ -375,7 +375,7 @@ def write_scalp_shadow_artifact(
         "folds": len(result.get("folds") or []),
         "created_at": created.isoformat().replace("+00:00", "Z"),
         "training_rows": len(frame),
-        "training_scope": "final artifact refit on the full frame after validation; validation evidence comes from walk-forward folds and the frozen pre-holdout twin",
+        "training_scope": "shadow artifact refit only on the pre-holdout frame when a holdout is reserved; validation evidence comes from walk-forward folds and the same pre-holdout training boundary",
         "data_sha256": frame_data_hash(frame),
         "data_start": frame["timestamp"].iloc[0].isoformat(),
         "data_end": frame["timestamp"].iloc[-1].isoformat(),
@@ -453,8 +453,9 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
         model_path = ""
         artifact_error = ""
         try:
+            artifact_frame = validation_frame if holdout_bars else frame
             model_path, artifact_summary = write_scalp_shadow_artifact(
-                payload=payload, result=result, frame=frame, feature_columns=feature_columns,
+                payload=payload, result=result, frame=artifact_frame, feature_columns=feature_columns,
                 barriers=barriers, cost=cost,
             )
             result["shadow_artifact"] = artifact_summary

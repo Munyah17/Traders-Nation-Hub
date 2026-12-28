@@ -117,10 +117,10 @@ it from deal history once it exists.
 | Labels | Cost-aware triple barrier. With ticks: walk the tick path, long exits on bid and short exits on ask, spread taken from the ticks. With M1 bars only: when stop and target fall in the same bar, count the stop first | Bar-based labels in `scalp_training.py`. Tick-path labels not built |
 | Validation | Walk-forward in time order, purge gap of at least the maximum trade lifetime, threshold and calibration fitted on training data only, followed by a frozen-model holdout reserved from the end of the dataset | `scalp_training.py` and the `holdout_bars` scalp-training parameter |
 | Stress | Re-net every trade at 1.5x and 2x slippage, and at the 95th-percentile tick spread from the audit (17-46 points for XAUUSD) | Slippage and spread-percentile stress exist in `scalp_training.py`; the strict validation screen requires the supplied high-spread scenario to stay positive |
-| Export | Fit the final model once, convert to ONNX, store with its feature list, threshold, training window and data hash | Shadow joblib artifacts now store feature list, thresholds, validation metrics, training scope and data hash. ONNX export is not built; `onnx` and `skl2onnx` are not installed, and their support for Python 3.15 is unverified |
+| Export | Fit the final model once, convert to ONNX, store with its feature list, threshold, training window and data hash | Shadow joblib artifacts now store feature list, thresholds, validation metrics, training scope and data hash; when a holdout is reserved, the shadow artifact is fit only through the pre-holdout boundary so later shadow outcomes remain genuine forward evidence. ONNX export is not built; `onnx` and `skl2onnx` are not installed, and their support for Python 3.15 is unverified |
 | EA inference | EA loads the ONNX file, rebuilds the same features on the closed bar, and uses the output only as a gate. All hard risk limits stay in the EA | Not built |
 | Tester validation | Model 4 on a window with real ticks only (XAUUSD: 2025-12 onward), compared trade by trade with the Python simulation | Tester runner exists |
-| Forward validation | Demo, then cent account, comparing live fills with simulated fills | `scalp_shadow.py` records shadow predictions and now scores closed predictions in R after their barrier horizon; execution remains shadow-only |
+| Forward validation | Demo, then cent account, comparing live fills with simulated fills | `scalp_shadow.py` records shadow predictions, refreshes recent MT5 bars on the backend timer when available, and scores closed predictions in R after their barrier horizon; execution remains shadow-only |
 
 ### Current XAUUSD broker-data validation status (2026-12-28)
 
@@ -182,6 +182,39 @@ The first shadow inference from this artifact was recorded on the 2026-12-28 12:
 probability long 0.369, probability short 0.412, thresholds 0.72 / unavailable, signal **abstain**,
 shadow bias neutral, risk multiplier 0.00. Because it abstained, it creates no hypothetical trade outcome.
 That is the intended safety behavior, not evidence of an edge.
+
+### Corrected-timestamp validation result
+
+After the DST correction, the same wide-barrier screen was rerun. A sensitivity run using the old
+full-frame median ATR reference produced 279 trades, **-0.145R expectancy** and profit factor **0.779**.
+The final methodological run also removed that future-volatility leakage by freezing the ATR reference
+on the first 35,000 training rows. That reduced the reference ATR from 3.398 to 1.947 and therefore the
+fixed screening barriers from 7.48/10.87 to 4.28/6.22 price units. Results:
+
+- Walk-forward: 394 trades, 42.1% win rate, **-0.0289R expectancy**, profit factor **0.953**,
+  total **-11.39R**, maximum losing streak 19, maximum drawdown 41.6R.
+- 2x slippage: **-0.0523R**, profit factor **0.917**.
+- 0.46 spread stress: **-0.0966R**, profit factor **0.852**; combined spread stress plus 2x slippage
+  **-0.120R**, profit factor **0.820**.
+- Trade distribution remained unstable: 356 of 394 trades were in one fold, all effective trades were long,
+  and three folds produced no trades.
+- Frozen final holdout: again **zero trades**; long consensus threshold 0.64 was never reached and short had
+  no consensus threshold.
+- Strict validation result: **failed / not activation-eligible**. Correcting timestamps did not reveal a
+  hidden edge; it weakened the apparent pre-correction result.
+
+The artifact from that run stores data hash `4d97f4c1fd33150ac7cd88febc6217212ba5f9e59d3a271a293ad72887888881`,
+but it was created before the final artifact-boundary fix and therefore refit on the full frame. Since validation
+failed, it is not a candidate for forward activation. New shadow artifacts are now fit only through the
+pre-holdout boundary whenever a holdout is reserved.
+
+Automatic shadow maintenance is operational: it imported the corrected broker series through the
+2026-12-28 14:00 UTC closed bar and recorded another abstain/neutral prediction (long 0.374, short 0.388).
+
+Because the necessary bar-level screen fails before costs are even favorable, there is currently no reason to
+spend real-tick tester time validating this ML gate as an activation candidate. The next activation candidate
+must come from either the deterministic EA logic passing real-tick validation directly or a materially revised,
+pre-specified model hypothesis.
 
 
 Existing Strategy Tester evidence is also insufficient for activation:

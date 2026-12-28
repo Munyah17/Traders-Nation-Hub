@@ -938,6 +938,7 @@ td.actions button:last-child {
   display: grid;
   gap: 14px;
   align-content: start;
+  container: form-layout / inline-size;
 }
 
 .form .panel-header {
@@ -971,6 +972,26 @@ td.actions button:last-child {
   color: var(--muted);
   font-size: 12px;
   line-height: 1.45;
+}
+
+@container form-layout (min-width: 620px) {
+  .field-hint-aside {
+    grid-template-columns: minmax(180px, 240px) minmax(0, 1fr);
+    column-gap: 14px;
+    align-items: start;
+  }
+
+  .field-hint-aside .field-label {
+    grid-column: 1 / -1;
+  }
+
+  .field-hint-aside > :is(input, select, textarea) {
+    grid-column: 1;
+  }
+
+  .field-hint-aside .field-hint {
+    grid-column: 2;
+  }
 }
 
 input,

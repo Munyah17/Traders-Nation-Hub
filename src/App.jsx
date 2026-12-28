@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
 import './App.css'
@@ -317,13 +317,19 @@ function Pill({ children, tone = 'neutral' }) {
   return <span className={`pill pill-${tone}`}>{children}</span>
 }
 
-function Field({ label, children, hint }) {
+function Field({ label, children, hint, className = '' }) {
+  const generatedId = useId()
+  const hintId = useId()
+  const childProps = children?.props || {}
+  const controlId = childProps.id || generatedId
+  const describedBy = [childProps['aria-describedby'], hint ? hintId : null].filter(Boolean).join(' ') || undefined
+
   return (
-    <label className="field">
-      <span className="field-label">{label}</span>
-      {children}
-      {hint ? <small className="field-hint">{hint}</small> : null}
-    </label>
+    <div className={`field${className ? ` ${className}` : ''}`}>
+      <label className="field-label" htmlFor={controlId}>{label}</label>
+      {cloneElement(children, { id: controlId, 'aria-describedby': describedBy })}
+      {hint ? <small id={hintId} className="field-hint">{hint}</small> : null}
+    </div>
   )
 }
 
@@ -2258,8 +2264,8 @@ function App() {
                 <Field label="Timeframe"><select name="bot-timeframe" autoComplete="off" value={botForm.timeframe} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, timeframe: e.target.value }) }}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
                 <Field label="Max Positions"><input name="max-positions" type="number" min="1" max="8" autoComplete="off" value={botForm.max_positions} onChange={(e) => setBotForm({ ...botForm, max_positions: e.target.value })} /></Field>
               </div>
-              <div className="form-row">
-                <Field label="Strategy Mode" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period. Micro-scalp is the small-account guerrilla mode: tight ATR stops, fast targets, forced time exits, cost-aware spread gates — and it permits risk levels that can destroy a small account in a handful of losses."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option><option value="micro-scalp">Micro-scalp (small accounts)</option></select></Field>
+              <div className="form-row form-row-single">
+                <Field label="Strategy Mode" className="field-hint-aside" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period. Micro-scalp is the small-account guerrilla mode: tight ATR stops, fast targets, forced time exits, cost-aware spread gates — and it permits risk levels that can destroy a small account in a handful of losses."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option><option value="micro-scalp">Micro-scalp (small accounts)</option></select></Field>
               </div>
               <div className="form-row">
                 <Field label="Risk per Trade %" hint={botForm.strategy_mode === 'micro-scalp' ? 'Micro-scalp permits up to 30% per trade. That is the point of the mode — and the danger.' : 'Hard ceiling 5% outside micro-scalp mode.'}><input name="risk-per-trade" type="number" step="0.1" min="0.1" max={botForm.strategy_mode === 'micro-scalp' ? '30' : '5'} inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
@@ -2270,7 +2276,7 @@ function App() {
                 <Field label="Drawdown %"><input name="drawdown" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.max_drawdown_percent} onChange={(e) => setBotForm({ ...botForm, max_drawdown_percent: e.target.value })} /></Field>
                 <Field label="Float Shield %" hint="Blocks new entries while floating loss exceeds this share of the balance. On micro accounts the default 1.5% can be a few cents — calibrate deliberately."><input name="float-shield" type="number" step="0.5" inputMode="decimal" autoComplete="off" value={botForm.float_shield_percent} onChange={(e) => setBotForm({ ...botForm, float_shield_percent: e.target.value })} /></Field>
               </div>
-              <div className="form-row">
+              <div className="form-row form-row-single">
                 <Field label="Max Hold Hours" hint="4320 hours is the hard six-month cap; time exits cannot be disabled."><input name="max-hold-hours" type="number" min="1" max="4320" inputMode="numeric" autoComplete="off" value={botForm.max_position_hold_hours} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, max_position_hold_hours: e.target.value }) }} /></Field>
               </div>
               {botForm.strategy_mode === 'micro-scalp' && (

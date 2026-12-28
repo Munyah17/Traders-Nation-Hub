@@ -1,16 +1,24 @@
 {
-  "version": "0.0.36",
+  "version": "0.0.37",
   "increment": "0.0.1",
-  "buildCount": 36,
-  "updatedAt": "2026-12-28T14:34:16.331Z",
+  "buildCount": 37,
+  "updatedAt": "2026-12-28T14:47:09.591Z",
   "history": [
     {
-      "version": "0.0.36",
+      "version": "0.0.37",
       "commit": null,
-      "date": "2026-12-28T14:34:16.331Z",
+      "date": "2026-12-28T14:47:09.591Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.36",
+      "commit": "e2aa925",
+      "date": "2026-12-28T16:34:16+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Stop chat dock setup button label wrapping onto two lines"
     },
     {
       "version": "0.0.35",

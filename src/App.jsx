@@ -302,6 +302,15 @@ function ChatBubbleIcon() {
   )
 }
 
+function ProfileIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="8" r="3.6" />
+      <path d="M5.5 19.5c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5" />
+    </svg>
+  )
+}
+
 function ThemeToggle() {
   const { renderedColorScheme, toggleColorScheme } = useColorScheme()
   const targetScheme = renderedColorScheme === 'dark' ? 'light' : 'dark'
@@ -2059,12 +2068,19 @@ function App() {
         </div>
       </aside>
 
+      <header className="mobile-appbar">
+        <button type="button" ref={menuButtonRef} className="menu-button" aria-label="Open navigation" aria-controls="primary-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
+          <span className="menu-lines" aria-hidden="true" />
+          <span>Menu</span>
+        </button>
+        <span className="mobile-appbar-actions">
+          <ThemeToggle />
+          <span className="mobile-appbar-avatar" role="img" aria-label="Profile"><ProfileIcon /></span>
+        </span>
+      </header>
+
       <main className="main" id="main-content" tabIndex={-1} ref={mainRef}>
         <header className="topbar">
-          <button type="button" ref={menuButtonRef} className="menu-button" aria-label="Open navigation" aria-controls="primary-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
-            <span className="menu-lines" aria-hidden="true" />
-            <span>Menu</span>
-          </button>
           <div className="topbar-copy">
             <span className="eyebrow">{currentPage.eyebrow}</span>
             <h1>{currentPage.title}</h1>

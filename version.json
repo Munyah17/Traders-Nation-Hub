@@ -1,16 +1,24 @@
 {
-  "version": "0.0.41",
+  "version": "0.0.42",
   "increment": "0.0.1",
-  "buildCount": 41,
-  "updatedAt": "2026-12-28T15:18:44.485Z",
+  "buildCount": 42,
+  "updatedAt": "2026-12-28T15:41:37.278Z",
   "history": [
     {
-      "version": "0.0.41",
+      "version": "0.0.42",
       "commit": null,
-      "date": "2026-12-28T15:18:44.485Z",
+      "date": "2026-12-28T15:41:37.278Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.41",
+      "commit": "06eaa32",
+      "date": "2026-12-28T17:18:44+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Expose autonomous trading control to the chat assistant"
     },
     {
       "version": "0.0.40",

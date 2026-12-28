@@ -238,6 +238,10 @@
   padding: 28px clamp(18px, 3vw, 40px) 48px;
 }
 
+.mobile-appbar {
+  display: none;
+}
+
 .topbar,
 .page-grid,
 .two-column,
@@ -482,7 +486,7 @@ button.danger:hover:not(:disabled) {
   grid-column: 1 / -1;
   /* auto-fit lets cards wrap instead of crushing when the grid lives inside a
      narrow panel column; on a full-width row it still resolves to four across */
-  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -532,27 +536,30 @@ button.danger:hover:not(:disabled) {
 }
 
 .stat-label {
+  min-width: 0;
   color: var(--muted);
   font-size: 12px;
   font-weight: 750;
   letter-spacing: 0.055em;
+  overflow-wrap: anywhere;
   text-transform: uppercase;
 }
 
 .stat-card strong {
+  min-width: 0;
   color: var(--text-strong);
   font-size: clamp(25px, 2.6vw, 34px);
   font-variant-numeric: tabular-nums;
   line-height: 1;
+  overflow-wrap: anywhere;
 }
 
 .stat-card small {
-  overflow: hidden;
+  min-width: 0;
   color: var(--muted);
   font-size: 13px;
   line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .panel {
@@ -1356,6 +1363,66 @@ summary:hover {
     gap: 9px;
   }
 
+  .mobile-appbar {
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 56px;
+    margin: 0;
+    padding: 8px clamp(18px, 3vw, 40px);
+    border-bottom: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: var(--shadow);
+  }
+
+  .mobile-appbar .menu-button {
+    min-height: 40px;
+  }
+
+  .mobile-appbar-avatar {
+    display: grid;
+    flex: 0 0 34px;
+    width: 34px;
+    height: 34px;
+    place-items: center;
+    border: 1px solid var(--border);
+    border-radius: 50%;
+    color: var(--muted);
+    background: var(--panel);
+  }
+
+  .mobile-appbar-avatar svg {
+    width: 19px;
+    height: 19px;
+  }
+
+  .mobile-appbar-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+  }
+
+  .mobile-appbar .theme-toggle {
+    order: 0;
+    flex: 0 0 40px;
+    width: 40px;
+    min-width: 40px;
+    height: 40px;
+    padding: 8px;
+  }
+
+  .mobile-appbar .theme-toggle-label {
+    display: none;
+  }
+
+  .topbar-actions {
+    display: none;
+  }
+
   .sidebar {
     position: fixed;
     z-index: 40;
@@ -1421,6 +1488,10 @@ summary:hover {
     overflow-x: clip;
   }
 
+  .topbar h1 {
+    scroll-margin-top: 72px;
+  }
+
   .topbar-actions {
     flex-wrap: wrap;
     min-width: 0;
@@ -1448,18 +1519,12 @@ summary:hover {
   }
 
   .topbar {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    column-gap: 14px;
-  }
-
-  .topbar-copy {
-    grid-column: 2;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 14px;
   }
 
   .topbar-actions {
-    grid-column: 1 / -1;
     align-items: center;
     flex-direction: row;
   }
@@ -1496,6 +1561,11 @@ summary:hover {
 
   .main {
     padding: 20px 12px 36px;
+  }
+
+  .mobile-appbar {
+    padding-right: 12px;
+    padding-left: 12px;
   }
 
   .topbar {
@@ -1539,7 +1609,6 @@ summary:hover {
     padding-left: 8px;
   }
 
-  .stats-grid,
   .readiness-grid,
   .form-row,
   .kv {
@@ -1966,22 +2035,19 @@ dialog::backdrop {
 
 /* ---- Space optimisation on small phones ---- */
 @media (max-width: 640px) {
-  /* stat cards and key-value pairs are compact content: two per row halves the
-     vertical cost of long dashboards instead of one mostly-empty row each */
-  .stats-grid,
+  /* key-value pairs are compact content: two per row halves the vertical cost
+     of long dashboards; stat cards keep their intrinsic auto-fit sizing so
+     evidence copy remains readable instead of being forced into narrow lanes */
   .readiness-grid,
   .kv {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .stats-grid .card,
   .kv > div {
     min-width: 0;
     padding: 10px 12px;
   }
 
-  .stats-grid .card dd,
-  .stats-grid .card .card-value,
   .kv dd {
     overflow-wrap: anywhere;
   }
@@ -2723,6 +2789,21 @@ dialog::backdrop {
   margin-top: 18px;
 }
 
+.events-evidence > .panel {
+  display: grid;
+  align-content: start;
+  row-gap: 14px;
+}
+
+.events-evidence > .panel > * {
+  min-width: 0;
+  margin-block: 0;
+}
+
+.events-evidence > .panel > .stats-grid:not(:last-child) {
+  margin-bottom: 0;
+}
+
 /* long tester report ids must wrap inside their cells instead of forcing the
    table wider than the panel */
 .events-evidence td strong,
@@ -2735,5 +2816,17 @@ dialog::backdrop {
 @media (max-width: 900px) {
   .events-evidence {
     margin-top: 14px;
+  }
+}
+
+@media (max-width: 640px) {
+  .events-evidence .table-wrap td:first-child {
+    display: block;
+    text-align: start;
+  }
+
+  .events-evidence .table-wrap td:first-child::before {
+    display: block;
+    margin-bottom: 5px;
   }
 }

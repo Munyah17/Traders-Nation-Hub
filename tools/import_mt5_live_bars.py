@@ -15,6 +15,8 @@ from pathlib import Path
 
 import MetaTrader5 as mt5
 
+from mt5_server_time import server_epoch_to_utc_iso
+
 TERMINAL = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "backend" / "data" / "moneymore.db"
 
@@ -39,11 +41,6 @@ TIMEFRAMES = {
     "H12": (mt5.TIMEFRAME_H12, 720),
     "D1": (mt5.TIMEFRAME_D1, 1440),
 }
-
-
-def iso_utc(server_epoch: int, server_offset_seconds: int) -> str:
-    utc_epoch = int(server_epoch) - int(server_offset_seconds)
-    return datetime.fromtimestamp(utc_epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def infer_server_offset(symbol: str) -> int:
@@ -92,6 +89,8 @@ def import_series(
     start_date: datetime | None = None,
     end_date: datetime | None = None,
     chunk_days: int = 60,
+    server_tz: str = "eu-dst",
+    fixed_gmt_offset: int = 2,
 ) -> dict:
     mt5_timeframe, minutes = TIMEFRAMES[timeframe]
     if not mt5.symbol_select(symbol, True):
@@ -116,7 +115,7 @@ def import_series(
                 symbol.upper(),
                 symbol,
                 timeframe,
-                iso_utc(server_ts, offset),
+                server_epoch_to_utc_iso(server_ts, model=server_tz, fixed_hours=fixed_gmt_offset),
                 float(rate["open"]),
                 float(rate["high"]),
                 float(rate["low"]),
@@ -156,7 +155,9 @@ def main() -> int:
     parser.add_argument("--bars", type=int, default=5000)
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--terminal", default=TERMINAL)
-    parser.add_argument("--server-gmt-offset-hours", type=int, default=None, help="override auto-detected offset")
+    parser.add_argument("--server-gmt-offset-hours", type=int, default=None, help="override auto-detected current offset; implies --server-tz fixed")
+    parser.add_argument("--server-tz", choices=["eu-dst", "us-dst", "fixed"], default="eu-dst", help="broker server DST model for historical UTC conversion; XAUUSD on MetaQuotes-Demo empirically follows EU server DST")
+    parser.add_argument("--fixed-gmt-offset", type=int, default=2, help="fixed server GMT offset when --server-tz=fixed")
     parser.add_argument("--start-date", default="", help="YYYY-MM-DD; use chunked range import instead of only recent bars")
     parser.add_argument("--end-date", default="", help="YYYY-MM-DD; default is now")
     parser.add_argument("--chunk-days", type=int, default=60, help="days per copy_rates_range request in range mode")
@@ -176,7 +177,12 @@ def main() -> int:
         account = mt5.account_info()
         if account is None:
             sys.exit(f"FAIL: no MT5 account is logged in: {mt5.last_error()}")
-        offset = args.server_gmt_offset_hours * 3600 if args.server_gmt_offset_hours is not None else infer_server_offset(symbols[0])
+        fixed_gmt_offset = args.fixed_gmt_offset
+        server_tz = args.server_tz
+        if args.server_gmt_offset_hours is not None:
+            fixed_gmt_offset = args.server_gmt_offset_hours
+            server_tz = "fixed"
+        offset = fixed_gmt_offset * 3600 if server_tz == "fixed" else infer_server_offset(symbols[0])
         start_date = parse_utc_date(args.start_date) if args.start_date else None
         end_date = parse_utc_date(args.end_date) if args.end_date else None
         if args.chunk_days < 1 or args.chunk_days > 366:
@@ -186,14 +192,14 @@ def main() -> int:
             results = []
             for symbol in symbols:
                 for timeframe in timeframes:
-                    results.append(import_series(conn, symbol, timeframe, args.bars, offset, start_date, end_date, args.chunk_days))
+                    results.append(import_series(conn, symbol, timeframe, args.bars, offset, start_date, end_date, args.chunk_days, server_tz, fixed_gmt_offset))
             conn.commit()
         finally:
             conn.close()
     finally:
         mt5.shutdown()
 
-    print(f"account={account.login} server={account.server} server_gmt_offset={offset // 3600:+d}h")
+    print(f"account={account.login} server={account.server} current_gmt_offset={offset // 3600:+d}h historical_tz_model={server_tz}")
     for item in results:
         print(
             f"{item['symbol']} {item['timeframe']}: inserted {item['inserted']} of {item['closed_rows']} closed rows "

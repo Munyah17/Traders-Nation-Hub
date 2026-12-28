@@ -1,16 +1,24 @@
 {
-  "version": "0.0.31",
+  "version": "0.0.32",
   "increment": "0.0.1",
-  "buildCount": 31,
-  "updatedAt": "2026-12-28T13:57:57.070Z",
+  "buildCount": 32,
+  "updatedAt": "2026-12-28T14:11:41.214Z",
   "history": [
     {
-      "version": "0.0.31",
+      "version": "0.0.32",
       "commit": null,
-      "date": "2026-12-28T13:57:57.070Z",
+      "date": "2026-12-28T14:11:41.214Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.31",
+      "commit": "a3358af",
+      "date": "2026-12-28T15:57:56+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Fix stat cards overlapping empty states inside panels"
     },
     {
       "version": "0.0.30",

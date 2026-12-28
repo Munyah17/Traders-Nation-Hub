@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
 import './App.css'
@@ -292,6 +292,15 @@ function MoonIcon() {
   )
 }
 
+function ChatBubbleIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+      <path d="M8 10h8M8 14h5" />
+    </svg>
+  )
+}
+
 function ThemeToggle() {
   const { renderedColorScheme, toggleColorScheme } = useColorScheme()
   const targetScheme = renderedColorScheme === 'dark' ? 'light' : 'dark'
@@ -454,6 +463,99 @@ function ChatActionCard({ action, resolving, onResolve }) {
         )}
       </div>
     </article>
+  )
+}
+
+function ChatConversation({
+  compact = false,
+  chatStatus,
+  chatError,
+  chatMessages,
+  chatOrphanActions,
+  chatSending,
+  chatResolving,
+  onResolveAction,
+  chatInput,
+  onInputChange,
+  onSend,
+  inputRef,
+}) {
+  const inputId = useId()
+  const threadRef = useRef(null)
+
+  useEffect(() => {
+    const thread = threadRef.current
+    if (thread) thread.scrollTop = thread.scrollHeight
+  }, [chatMessages, chatOrphanActions, chatSending])
+
+  return (
+    <>
+      {chatError && (
+        <div className="error-banner" role="alert">
+          <strong>Chat error</strong>
+          <span>{chatError}</span>
+        </div>
+      )}
+
+      <div className={`chat-thread${compact ? ' compact' : ''}`} ref={threadRef} aria-live="polite">
+        {!chatMessages.length && !chatSending && (
+          <div className="chat-welcome">
+            <h3>Ask me anything</h3>
+            <p>I am a general assistant inside this dashboard, with extra tools for your trading system. For example:</p>
+            <ul>
+              <li>“What is the current state of my bots and positions?”</li>
+              <li>“Analyse XAUUSD on the H1 and explain the bias.”</li>
+              {!compact && <li>“Close all losing positions” — I will prepare the exact actions for your approval.</li>}
+              {!compact && <li>“Explain what a stop-loss sweep is.”</li>}
+            </ul>
+            <p className="muted-text">Trade and bot-control actions never run by themselves: each one appears as an approval card and executes only if you approve it.</p>
+          </div>
+        )}
+        {chatMessages.map((message) => (
+          <div key={message.id} className={`chat-message ${message.role}`}>
+            <div className="chat-bubble">
+              {message.content && (message.role === 'assistant' ? <ChatMarkdown text={message.content} /> : <p className="chat-user-text">{message.content}</p>)}
+              {(message.actions || []).map((action) => (
+                <ChatActionCard key={action.id} action={action} resolving={chatResolving} onResolve={onResolveAction} />
+              ))}
+            </div>
+          </div>
+        ))}
+        {chatOrphanActions.map((action) => (
+          <div key={`orphan-${action.id}`} className="chat-message assistant">
+            <div className="chat-bubble">
+              <ChatActionCard action={action} resolving={chatResolving} onResolve={onResolveAction} />
+            </div>
+          </div>
+        ))}
+        {chatSending && (
+          <div className="chat-message assistant">
+            <div className="chat-bubble chat-thinking"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span> Thinking…</div>
+          </div>
+        )}
+      </div>
+
+      <form className={`chat-composer${compact ? ' compact' : ''}`} onSubmit={(event) => { event.preventDefault(); onSend() }}>
+        <label className="visually-hidden" htmlFor={inputId}>Message the assistant</label>
+        <textarea
+          id={inputId}
+          ref={inputRef}
+          name="chat-input"
+          placeholder={chatStatus?.provider_configured ? 'Message the assistant… (Enter to send, Shift+Enter for a new line)' : 'Configure an AI provider on the AI Governor page first…'}
+          value={chatInput}
+          rows={2}
+          onChange={(event) => onInputChange(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              onSend()
+            }
+          }}
+        />
+        <button type="submit" className="primary" disabled={chatSending || !chatInput.trim()}>{chatSending ? 'Sending…' : 'Send'}</button>
+      </form>
+    </>
   )
 }
 
@@ -960,7 +1062,11 @@ function App() {
   const [chatResolving, setChatResolving] = useState(null)
   const [chatError, setChatError] = useState('')
   const [chatAccountId, setChatAccountId] = useState('')
-  const chatThreadRef = useRef(null)
+  const [chatDockOpen, setChatDockOpen] = useState(false)
+  const [chatDockExpanded, setChatDockExpanded] = useState(false)
+  const chatDockRef = useRef(null)
+  const chatLauncherRef = useRef(null)
+  const chatDockInputRef = useRef(null)
 
   const safe = useCallback(async (promise, fallback) => {
     try {
@@ -973,9 +1079,8 @@ function App() {
   const load = useCallback(async () => {
     const nextHealth = await safe(api.get('/api/health'), null)
     setHealth(nextHealth)
-    setLastUpdated(new Date())
     if (!nextHealth) {
-      setError(`Backend is not reachable at ${api.base}. Start it with: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`)
+      setError(`Backend is not reachable at ${api.base}. Data on this page is frozen at the last successful update. Start the backend with: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`)
       return
     }
     setError('')
@@ -1047,6 +1152,9 @@ function App() {
       }
       return next.bot_id === current.bot_id && next.event_key === current.event_key ? current : next
     })
+    /* only stamp the refresh time after data actually loaded — stamping it on a
+       failed health check made frozen data look freshly updated in the header */
+    setLastUpdated(new Date())
   }, [safe])
 
   useEffect(() => {
@@ -1066,16 +1174,23 @@ function App() {
   }, [notice, noticeHovered])
 
   useEffect(() => {
-    if (tab !== 'chat') return undefined
+    if (tab !== 'chat' && !chatDockOpen) return undefined
     loadChatSessions(true)
     return undefined
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab])
+  }, [tab, chatDockOpen])
 
   useEffect(() => {
-    const thread = chatThreadRef.current
-    if (thread) thread.scrollTop = thread.scrollHeight
-  }, [chatMessages, chatOrphanActions, chatSending])
+    const dialog = chatDockRef.current
+    if (!dialog) return undefined
+    if (!chatDockOpen) {
+      if (dialog.open) dialog.close()
+      return undefined
+    }
+    if (!dialog.open) dialog.show()
+    const frame = window.requestAnimationFrame(() => chatDockInputRef.current?.focus())
+    return () => window.cancelAnimationFrame(frame)
+  }, [chatDockOpen])
 
   useEffect(() => {
     document.body.classList.toggle('sidebar-open', sidebarOpen)
@@ -1199,6 +1314,22 @@ function App() {
     else url.searchParams.set('tab', nextTab)
     window.history.pushState(null, '', url)
     focusMain()
+  }
+
+  function minimizeChatDock({ restoreFocus = true } = {}) {
+    setChatDockOpen(false)
+    setChatDockExpanded(false)
+    if (restoreFocus) window.requestAnimationFrame(() => chatLauncherRef.current?.focus())
+  }
+
+  function toggleChatDock() {
+    if (chatDockOpen) minimizeChatDock()
+    else setChatDockOpen(true)
+  }
+
+  function openFullChatPage() {
+    minimizeChatDock({ restoreFocus: false })
+    selectTab('chat')
   }
 
   async function refreshNow() {
@@ -2627,6 +2758,28 @@ function App() {
                       <div><dt>Validation edge</dt><dd>{scalpShadow.latest.validation_edge ? 'passed strict research screen' : 'not proven'}</dd></div>
                     </dl>
                     <p className="muted-text">Even when the validation screen passes, this remains shadow mode. Activation requires explicit owner approval after broker-data validation and successful shadow/demo evidence.</p>
+                    {scalpShadow?.scorecard?.length ? (
+                      <div className="table-wrap">
+                        <table>
+                          <thead>
+                            <tr><th scope="col">Signal</th><th scope="col">Predictions</th><th scope="col">Evaluated</th><th scope="col">Avg R</th><th scope="col">Total R</th><th scope="col">Wins</th><th scope="col">Losses</th></tr>
+                          </thead>
+                          <tbody>
+                            {scalpShadow.scorecard.map((row) => (
+                              <tr key={`${row.model_path}-${row.raw_signal}`}>
+                                <td data-label="Signal">{row.raw_signal}</td>
+                                <td data-label="Predictions" translate="no">{row.predictions}</td>
+                                <td data-label="Evaluated" translate="no">{row.evaluated || 0}</td>
+                                <td data-label="Avg R" translate="no">{row.avg_net_r == null ? '—' : formatNumber(row.avg_net_r, 3)}</td>
+                                <td data-label="Total R" translate="no">{row.total_net_r == null ? '—' : formatNumber(row.total_net_r, 2)}</td>
+                                <td data-label="Wins" translate="no">{row.wins || 0}</td>
+                                <td data-label="Losses" translate="no">{row.losses || 0}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    ) : <p className="muted-text">No scored shadow outcomes yet. Signals are scored after their full barrier horizon has closed.</p>}
                   </>
                 ) : <EmptyState title="No scalp shadow artifact">Run a scalp training job; completed runs now save a shadow-only model artifact. Refresh inference after training finishes.</EmptyState>}
                 <div className="form-row">
@@ -3346,68 +3499,18 @@ function App() {
                 {chatStatus?.provider && <Pill tone="neutral" >{chatStatus.provider.model}</Pill>}
               </div>
 
-              {chatError && (
-                <div className="error-banner" role="alert">
-                  <strong>Chat error</strong>
-                  <span>{chatError}</span>
-                </div>
-              )}
-
-              <div className="chat-thread" ref={chatThreadRef} aria-live="polite">
-                {!chatMessages.length && !chatSending && (
-                  <div className="chat-welcome">
-                    <h3>Ask me anything</h3>
-                    <p>I am a general assistant inside this dashboard, with extra tools for your trading system. For example:</p>
-                    <ul>
-                      <li>“What is the current state of my bots and positions?”</li>
-                      <li>“Analyse XAUUSD on the H1 and explain the bias.”</li>
-                      <li>“Close all losing positions” — I will prepare the exact actions for your approval.</li>
-                      <li>“Explain what a stop-loss sweep is.”</li>
-                    </ul>
-                    <p className="muted-text">Trade and bot-control actions never run by themselves: each one appears as an approval card and executes only if you approve it.</p>
-                  </div>
-                )}
-                {chatMessages.map((message) => (
-                  <div key={message.id} className={`chat-message ${message.role}`}>
-                    <div className="chat-bubble">
-                      {message.content && (message.role === 'assistant' ? <ChatMarkdown text={message.content} /> : <p className="chat-user-text">{message.content}</p>)}
-                      {(message.actions || []).map((action) => (
-                        <ChatActionCard key={action.id} action={action} resolving={chatResolving} onResolve={resolveChatAction} />
-                      ))}
-                    </div>
-                  </div>
-                ))}
-                {chatOrphanActions.map((action) => (
-                  <div key={`orphan-${action.id}`} className="chat-message assistant">
-                    <div className="chat-bubble">
-                      <ChatActionCard action={action} resolving={chatResolving} onResolve={resolveChatAction} />
-                    </div>
-                  </div>
-                ))}
-                {chatSending && (
-                  <div className="chat-message assistant">
-                    <div className="chat-bubble chat-thinking"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span> Thinking…</div>
-                  </div>
-                )}
-              </div>
-
-              <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); sendChatMessage() }}>
-                <textarea
-                  name="chat-input"
-                  aria-label="Message the assistant"
-                  placeholder={chatStatus?.provider_configured ? 'Message the assistant… (Enter to send, Shift+Enter for a new line)' : 'Configure an AI provider on the AI Governor page first…'}
-                  value={chatInput}
-                  rows={2}
-                  onChange={(e) => setChatInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault()
-                      sendChatMessage()
-                    }
-                  }}
-                />
-                <button type="submit" className="primary" disabled={chatSending || !chatInput.trim()}>{chatSending ? 'Sending…' : 'Send'}</button>
-              </form>
+              <ChatConversation
+                chatStatus={chatStatus}
+                chatError={chatError}
+                chatMessages={chatMessages}
+                chatOrphanActions={chatOrphanActions}
+                chatSending={chatSending}
+                chatResolving={chatResolving}
+                onResolveAction={resolveChatAction}
+                chatInput={chatInput}
+                onInputChange={setChatInput}
+                onSend={sendChatMessage}
+              />
             </section>
           </section>
         )}
@@ -3434,6 +3537,84 @@ function App() {
           </section>
         )}
       </main>
+
+      <div className="chat-dock-root">
+        <button
+          type="button"
+          ref={chatLauncherRef}
+          className="chat-launcher"
+          aria-expanded={chatDockOpen}
+          aria-controls="chat-dock-panel"
+          onClick={toggleChatDock}
+        >
+          <span className="chat-launcher-icon" aria-hidden="true"><ChatBubbleIcon /></span>
+          <span className="chat-launcher-copy">
+            <strong>AI Chat</strong>
+            <small>Commands & tasks</small>
+          </span>
+        </button>
+
+        <dialog
+          ref={chatDockRef}
+          id="chat-dock-panel"
+          className={`chat-dock${chatDockExpanded ? ' expanded' : ''}`}
+          aria-labelledby="chat-dock-title"
+          onCancel={(event) => { event.preventDefault(); minimizeChatDock() }}
+          onClose={() => setChatDockOpen(false)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              minimizeChatDock()
+            }
+          }}
+        >
+          <div className="chat-dock-header">
+            <div className="chat-dock-title-copy">
+              <span className="eyebrow">Assistant</span>
+              <h2 id="chat-dock-title">Command chat</h2>
+              <p>Ask questions, request analysis, or prepare approval-gated tasks.</p>
+            </div>
+            <div className="chat-dock-controls">
+              {tab !== 'chat' && <button type="button" onClick={openFullChatPage}>Full page</button>}
+              <button type="button" aria-pressed={chatDockExpanded} onClick={() => setChatDockExpanded((current) => !current)}>{chatDockExpanded ? 'Compress' : 'Expand'}</button>
+              <button type="button" onClick={() => minimizeChatDock()}>Minimize</button>
+            </div>
+          </div>
+
+          <div className="chat-dock-sessionbar">
+            <label htmlFor="chat-dock-session">Conversation</label>
+            <select id="chat-dock-session" value={chatActiveId ?? ''} onChange={(event) => event.target.value && openChatSession(event.target.value)}>
+              <option value="">New conversation</option>
+              {chatSessions.map((session) => (
+                <option key={session.id} value={session.id}>{session.title}</option>
+              ))}
+            </select>
+            <button type="button" onClick={createChatSession}>New</button>
+          </div>
+
+          {!chatStatus?.provider_configured && (
+            <div className="chat-dock-setup">
+              <p>No AI provider is configured yet.</p>
+              <button type="button" className="primary" onClick={openFullChatPage}>Set Up Chat</button>
+            </div>
+          )}
+
+          <ChatConversation
+            compact
+            chatStatus={chatStatus}
+            chatError={chatError}
+            chatMessages={chatMessages}
+            chatOrphanActions={chatOrphanActions}
+            chatSending={chatSending}
+            chatResolving={chatResolving}
+            onResolveAction={resolveChatAction}
+            chatInput={chatInput}
+            onInputChange={setChatInput}
+            onSend={sendChatMessage}
+            inputRef={chatDockInputRef}
+          />
+        </dialog>
+      </div>
       </div>
 
       <TesterReportDialog

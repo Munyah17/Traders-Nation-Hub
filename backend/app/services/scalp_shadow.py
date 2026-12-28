@@ -13,7 +13,8 @@ import numpy as np
 import pandas as pd
 
 from ..db import execute, row, rows
-from .training_pipeline import build_feature_frame, jsonable, timeframe_minutes
+from .scalp_training import BarrierSpec, ScalpCostModel, triple_barrier_outcomes
+from .training_pipeline import build_feature_frame, jsonable, load_bars, timeframe_minutes
 
 
 def load_scalp_artifact(path: str | Path) -> dict:
@@ -190,6 +191,121 @@ def public_shadow_row(item: dict | None) -> dict | None:
     return result
 
 
+def artifact_barrier_cost(metadata: dict) -> tuple[BarrierSpec, ScalpCostModel]:
+    barrier_data = metadata.get("barriers") or {}
+    cost_data = metadata.get("cost_model") or {}
+    barriers = BarrierSpec(
+        stop_distance=float(barrier_data.get("stop_distance") or 0.0),
+        target_distance=float(barrier_data.get("target_distance") or 0.0),
+        max_bars=int(barrier_data.get("max_bars") or 0),
+    )
+    cost = ScalpCostModel(
+        spread=float(cost_data.get("spread") or 0.0),
+        slippage_price=float(cost_data.get("slippage_price_per_side") or 0.0),
+        commission_per_lot=float(cost_data.get("commission_per_lot") or 0.0),
+        contract_size=float(cost_data.get("contract_size") or 0.0),
+        quote_to_account_rate=float(cost_data.get("quote_to_account_rate") or 1.0),
+    )
+    barriers.validate()
+    return barriers, cost
+
+
+def bar_frame_index(frame: pd.DataFrame, bar_timestamp: str) -> int | None:
+    try:
+        target = pd.Timestamp(bar_timestamp)
+    except (TypeError, ValueError):
+        return None
+    if target.tzinfo is None:
+        target = target.tz_localize("UTC")
+    else:
+        target = target.tz_convert("UTC")
+    matches = frame.index[frame["timestamp"] == target]
+    return int(matches[0]) if len(matches) else None
+
+
+def evaluate_shadow_prediction(prediction: dict, artifact: dict, frame: pd.DataFrame) -> dict | None:
+    signal = prediction.get("raw_signal")
+    if signal not in {"long", "short"}:
+        return None
+    index = bar_frame_index(frame, prediction.get("bar_timestamp") or "")
+    if index is None:
+        return None
+    barriers, cost = artifact_barrier_cost(artifact.get("metadata") or {})
+    window = frame.iloc[index:index + barriers.max_bars + 1].reset_index(drop=True)
+    outcomes = triple_barrier_outcomes(window, 1 if signal == "long" else -1, barriers, cost)
+    if outcomes.empty:
+        return None
+    outcome = outcomes.iloc[0].to_dict()
+    return {
+        "hit": str(outcome.get("hit") or ""),
+        "bars_held": int(outcome.get("bars_held") or 0),
+        "net_r": float(outcome.get("net_r") or 0.0),
+        "gross_r": float(outcome.get("gross_r") or 0.0),
+    }
+
+
+def evaluate_pending_scalp_shadow(limit: int = 200) -> dict:
+    pending = rows(
+        """
+        SELECT * FROM scalp_shadow_predictions
+        WHERE outcome_evaluated_at IS NULL AND raw_signal IN ('long','short')
+        ORDER BY bar_timestamp ASC LIMIT ?
+        """,
+        (max(1, min(1000, int(limit))),),
+    )
+    artifacts: dict[str, dict] = {}
+    frames: dict[tuple[str, str, str], pd.DataFrame] = {}
+    evaluated = 0
+    waiting = 0
+    errors = 0
+    for prediction in pending:
+        model_path = prediction.get("model_path") or ""
+        key = (prediction.get("symbol") or "", prediction.get("timeframe") or "", prediction.get("source") or "")
+        try:
+            if model_path not in artifacts:
+                artifacts[model_path] = load_scalp_artifact(model_path)
+            if key not in frames:
+                frames[key] = load_bars(key[0], key[1], key[2])
+            outcome = evaluate_shadow_prediction(prediction, artifacts[model_path], frames[key])
+        except Exception:
+            errors += 1
+            continue
+        if outcome is None:
+            waiting += 1
+            continue
+        execute(
+            """
+            UPDATE scalp_shadow_predictions
+            SET outcome_hit=?,outcome_bars_held=?,outcome_net_r=?,outcome_gross_r=?,outcome_evaluated_at=CURRENT_TIMESTAMP
+            WHERE id=?
+            """,
+            (outcome["hit"], outcome["bars_held"], outcome["net_r"], outcome["gross_r"], prediction["id"]),
+        )
+        evaluated += 1
+    return {"evaluated": evaluated, "waiting_for_horizon_or_bar": waiting, "errors": errors, "pending_scanned": len(pending)}
+
+
+def scalp_shadow_scorecard() -> list[dict]:
+    return rows(
+        """
+        SELECT
+            model_path,
+            raw_signal,
+            COUNT(*) AS predictions,
+            SUM(CASE WHEN outcome_evaluated_at IS NOT NULL THEN 1 ELSE 0 END) AS evaluated,
+            ROUND(AVG(outcome_net_r), 4) AS avg_net_r,
+            ROUND(SUM(outcome_net_r), 3) AS total_net_r,
+            SUM(CASE WHEN outcome_net_r > 0 THEN 1 ELSE 0 END) AS wins,
+            SUM(CASE WHEN outcome_net_r < 0 THEN 1 ELSE 0 END) AS losses,
+            MAX(bar_timestamp) AS latest_bar
+        FROM scalp_shadow_predictions
+        GROUP BY model_path,raw_signal
+        ORDER BY latest_bar DESC
+        LIMIT 30
+        """
+    )
+
+
 def latest_shadow_predictions(limit: int = 10) -> dict:
     limit = max(1, min(100, limit))
     latest = row("SELECT * FROM scalp_shadow_predictions ORDER BY bar_timestamp DESC, id DESC LIMIT 1")
@@ -198,5 +314,6 @@ def latest_shadow_predictions(limit: int = 10) -> dict:
         "latest": public_shadow_row(latest),
         "recent": [public_shadow_row(item) for item in recent],
         "execution_mode": "shadow_only",
+        "scorecard": scalp_shadow_scorecard(),
         "activation_boundary": "Predictions are observational only. Live activation requires explicit owner approval after broker-data validation and successful shadow/demo evidence.",
     }

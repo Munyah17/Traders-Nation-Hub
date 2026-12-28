@@ -100,6 +100,8 @@ python tools/run_mt5_bar_export.py --symbols XAUUSD,EURUSD --timeframes M5,M15,H
 
 The exporter is read-only and writes closed broker bars plus DST-aware UTC estimates. Use `--server-tz eu-dst` or `--server-tz fixed --fixed-gmt-offset <hours>` if the broker does not use the default GMT+2/US-DST model. Then include `mt5` in Training → Market Sources.
 
+For direct terminal imports use `py -3.13 tools/import_mt5_live_bars.py`; it defaults to the empirically observed MetaQuotes-Demo XAUUSD `eu-dst` server-clock model. If validating rows imported before 2026-12-28, inspect or run `python tools/correct_mt5_import_dst.py` first because the initial direct importer applied one winter offset to all historical bars.
+
 Backtest rules:
 
 - Confirm the expert, symbol, timeframe, date range, deposit, currency, leverage, tick model, optimization setting, and visualization setting before launching a test.

@@ -253,6 +253,11 @@ CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
     shadow_bias TEXT NOT NULL,
     validation_edge INTEGER NOT NULL DEFAULT 0,
     execution_mode TEXT NOT NULL DEFAULT 'shadow_only',
+    outcome_hit TEXT NOT NULL DEFAULT '',
+    outcome_bars_held INTEGER,
+    outcome_net_r REAL,
+    outcome_gross_r REAL,
+    outcome_evaluated_at TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(model_path,bar_timestamp)
@@ -350,6 +355,17 @@ def init_db() -> None:
         ]
         for column, statement in decision_migrations:
             if column not in decision_columns:
+                conn.execute(statement)
+        scalp_columns = {row[1] for row in conn.execute("PRAGMA table_info(scalp_shadow_predictions)")}
+        scalp_migrations = [
+            ("outcome_hit", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_hit TEXT NOT NULL DEFAULT ''"),
+            ("outcome_bars_held", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_bars_held INTEGER"),
+            ("outcome_net_r", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_net_r REAL"),
+            ("outcome_gross_r", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_gross_r REAL"),
+            ("outcome_evaluated_at", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_evaluated_at TEXT"),
+        ]
+        for column, statement in scalp_migrations:
+            if column not in scalp_columns:
                 conn.execute(statement)
         chat_action_columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_actions)")}
         if chat_action_columns and "message_id" not in chat_action_columns:

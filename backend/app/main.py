@@ -12,6 +12,7 @@ from .db import init_db, rows
 from .routers import accounts, ai, analytics, backtests, bots, broker_audit, chat, event_trading, mt5, risk, trades, training
 from .routers.analytics import collect_equity_snapshots
 from .services.ai_outcomes import evaluate_pending_outcomes
+from .services.scalp_shadow import evaluate_pending_scalp_shadow
 from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
 
@@ -37,6 +38,10 @@ async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
     while True:
         try:
             await asyncio.to_thread(evaluate_pending_outcomes)
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(evaluate_pending_scalp_shadow)
         except Exception:
             pass
         await asyncio.sleep(interval_seconds)

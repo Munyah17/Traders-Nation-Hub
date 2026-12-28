@@ -16,7 +16,7 @@ from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, datas
 from ..services.mt5_bars import import_mt5_bars
 from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
 from ..services.scalp_training import BarrierSpec, ScalpCostModel, evaluate_scalp_models, fit_final_scalp_models, train_scalp_model
-from ..services.scalp_shadow import latest_shadow_predictions, refresh_scalp_shadow
+from ..services.scalp_shadow import evaluate_pending_scalp_shadow, latest_shadow_predictions, refresh_scalp_shadow
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -281,9 +281,17 @@ def consensus_scalp_thresholds(result: dict) -> dict:
     return thresholds
 
 
+def spread_stress_positive(stress: dict) -> bool:
+    for key, report in (stress or {}).items():
+        if key.startswith("spread_") and not key.endswith("_slippage_2x"):
+            return bool((report.get("expectancy_r") or 0.0) > 0)
+    return False
+
+
 def scalp_validation_edge(result: dict) -> bool:
     oos = result.get("out_of_sample") or {}
-    stress2 = (result.get("stress") or {}).get("2.0x") or {}
+    stress = result.get("stress") or {}
+    stress2 = stress.get("2.0x") or {}
     profit_factor = oos.get("profit_factor") or 0.0
     walk_forward_pass = bool(
         not result.get("fragile_edge")
@@ -292,18 +300,21 @@ def scalp_validation_edge(result: dict) -> bool:
         and profit_factor >= 1.10
         and (oos.get("expectancy_r") or 0.0) > 0
         and (stress2.get("expectancy_r") or 0.0) > 0
+        and spread_stress_positive(stress)
     )
     holdout = result.get("holdout")
     if not holdout:
-        return walk_forward_pass
+        return False
     holdout_oos = holdout.get("out_of_sample") or {}
-    holdout_stress2 = (holdout.get("stress") or {}).get("2.0x") or {}
+    holdout_stress = holdout.get("stress") or {}
+    holdout_stress2 = holdout_stress.get("2.0x") or {}
     holdout_pass = bool(
         not holdout.get("fragile_edge")
         and (holdout_oos.get("trades") or 0) >= 30
         and (holdout_oos.get("profit_factor") or 0.0) >= 1.10
         and (holdout_oos.get("expectancy_r") or 0.0) > 0
         and (holdout_stress2.get("expectancy_r") or 0.0) > 0
+        and spread_stress_positive(holdout_stress)
     )
     return walk_forward_pass and holdout_pass
 
@@ -391,11 +402,12 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             include_macro=payload.include_macro,
             include_calendar=payload.include_calendar,
         )
-        atr = frame["atr_14"].dropna()
+        holdout_bars = int(payload.holdout_bars or 0)
+        validation_frame = frame.iloc[:-holdout_bars].copy() if holdout_bars else frame
+        reference_rows = min(max(payload.min_train, 100), len(validation_frame))
+        atr = validation_frame["atr_14"].iloc[:reference_rows].dropna()
         if len(atr) < 100:
             raise RuntimeError("insufficient ATR history to scale scalp barriers")
-        #--- barriers scale with the median volatility regime, mirroring how the EA's
-        #--- micro-scalp mode derives stops from live ATR
         atr_reference = float(atr.median())
         barriers = BarrierSpec(
             stop_distance=atr_reference * payload.stop_atr_mult,
@@ -409,8 +421,6 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             contract_size=payload.contract_size,
             quote_to_account_rate=payload.quote_to_account_rate,
         )
-        holdout_bars = int(payload.holdout_bars or 0)
-        validation_frame = frame.iloc[:-holdout_bars].copy() if holdout_bars else frame
         minimum_rows = payload.min_train + payload.max_bars + payload.test_size
         if len(validation_frame) < minimum_rows:
             raise RuntimeError(
@@ -426,6 +436,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             stress_spread=payload.spread_stress or None,
         )
         result["atr_reference"] = atr_reference
+        result["atr_reference_rows"] = reference_rows
         if holdout_bars:
             frozen_models = fit_final_scalp_models(validation_frame, feature_columns, barriers=barriers, cost=cost)
             result["holdout"] = evaluate_scalp_models(
@@ -507,6 +518,11 @@ def scalp_shadow_refresh(payload: PredictRequest) -> dict:
         )
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/scalp-shadow/evaluate")
+def scalp_shadow_evaluate() -> dict:
+    return evaluate_pending_scalp_shadow()
 
 
 @router.get("/scalp-shadow")

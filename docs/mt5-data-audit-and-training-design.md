@@ -65,8 +65,13 @@ and 2021-01 to 2025-04 has no real ticks at all.
 
 - Server clock was GMT+2 at the time of the audit (winter).
 - From 2012 the first bar of the week is at the same server hour in January and July
-  (XAUUSD Monday 01:00, EURUSD Monday 00:00). That is consistent with a server clock that
-  follows US daylight saving (GMT+2 winter, GMT+3 summer); the summer offset itself was not measured.
+  (XAUUSD Monday 01:00, EURUSD Monday 00:00). Those two months alone do **not** identify which
+  DST calendar the server follows, because both US and EU DST are in the same state for most of
+  those months.
+- Follow-up transition-week analysis on the imported XAUUSD series is consistent with an EU-DST
+  server clock (GMT+2 winter, GMT+3 summer) and a New-York-anchored market open: the corrected UTC
+  weekly open is 22:00 while US DST is active and 23:00 in winter. Treat this as symbol/server-specific
+  evidence for MetaQuotes-Demo XAUUSD, not proof for every FX symbol.
 - The last Friday bar is one hour earlier in some sampled months (XAUUSD 2006-2010, EURUSD 2007-2009 and parts of
   2010-2014), so check session features built on server time before using data older than 2015.
 
@@ -85,9 +90,11 @@ and 2021-01 to 2025-04 has no real ticks at all.
 
 ### Commission
 
-MT5 does not expose commission as a symbol property. The account has no deals in its history,
-so no commission could be observed. Commission stays an explicit assumption in `ScalpCostModel`
-until real deals exist on the target account; the audit script reports it from deal history once they do.
+MT5 does not expose commission as a symbol property. On 2026-12-28 the manually opened XAUUSD demo
+position's entry deal showed **0.00 commission**, but no round trip had completed yet, so this is not
+confirmation that the account is commission-free. Commission stays an explicit assumption in
+`ScalpCostModel` until closed deal history confirms the full round-trip cost; the audit script reports
+it from deal history once it exists.
 
 ## 2. Which window suits which trading style (on this data)
 
@@ -105,15 +112,94 @@ until real deals exist on the target account; the audit script reports it from d
 | Stage | Design | State in the repo |
 |---|---|---|
 | Audit | `MoneyMoreDataAudit.mq5` + `tools/run_mt5_data_audit.py`, rerun per broker | Done |
-| Extraction | MQL5 export scripts write bars and ticks to `MQL5\Files`; Python ingests them. A user-local Python 3.13 install now also has the `MetaTrader5` package, so recent closed bars can be imported directly with `py -3.13 tools/import_mt5_live_bars.py` while the terminal is open | Bars: `MoneyMoreExportBars.mq5`, `mt5_bars.py`, `tools/import_mt5_live_bars.py`. Ticks: not built |
+| Extraction | MQL5 export scripts write bars and ticks to `MQL5\Files`; Python ingests them. A user-local Python 3.13 install now also has the `MetaTrader5` package, so recent closed bars can be imported directly with `py -3.13 tools/import_mt5_live_bars.py` while the terminal is open; it can page long ranges with `--start-date` because very large terminal copy requests are rejected | Bars: `MoneyMoreExportBars.mq5`, `mt5_bars.py`, `tools/import_mt5_live_bars.py`. Ticks: not built |
 | Features | Closed-bar features only, with session and time features in server time | `training_pipeline.py` |
 | Labels | Cost-aware triple barrier. With ticks: walk the tick path, long exits on bid and short exits on ask, spread taken from the ticks. With M1 bars only: when stop and target fall in the same bar, count the stop first | Bar-based labels in `scalp_training.py`. Tick-path labels not built |
-| Validation | Walk-forward in time order, purge gap of at least the maximum trade lifetime, embargo after each test block, threshold and calibration fitted on training data only | `scalp_training.py` |
-| Stress | Re-net every trade at 1.5x and 2x slippage, and at the 95th-percentile tick spread from the audit (17-46 points for XAUUSD) | Slippage stress exists; spread-percentile stress not built |
-| Export | Fit the final model once, convert to ONNX, store with its feature list, threshold, training window and data hash | Not built. `onnx` and `skl2onnx` are not installed, and their support for Python 3.15 is unverified |
+| Validation | Walk-forward in time order, purge gap of at least the maximum trade lifetime, threshold and calibration fitted on training data only, followed by a frozen-model holdout reserved from the end of the dataset | `scalp_training.py` and the `holdout_bars` scalp-training parameter |
+| Stress | Re-net every trade at 1.5x and 2x slippage, and at the 95th-percentile tick spread from the audit (17-46 points for XAUUSD) | Slippage and spread-percentile stress exist in `scalp_training.py`; the strict validation screen requires the supplied high-spread scenario to stay positive |
+| Export | Fit the final model once, convert to ONNX, store with its feature list, threshold, training window and data hash | Shadow joblib artifacts now store feature list, thresholds, validation metrics, training scope and data hash. ONNX export is not built; `onnx` and `skl2onnx` are not installed, and their support for Python 3.15 is unverified |
 | EA inference | EA loads the ONNX file, rebuilds the same features on the closed bar, and uses the output only as a gate. All hard risk limits stay in the EA | Not built |
 | Tester validation | Model 4 on a window with real ticks only (XAUUSD: 2025-12 onward), compared trade by trade with the Python simulation | Tester runner exists |
-| Forward validation | Demo, then cent account, comparing live fills with simulated fills | `scalp_shadow.py` exists |
+| Forward validation | Demo, then cent account, comparing live fills with simulated fills | `scalp_shadow.py` records shadow predictions and now scores closed predictions in R after their barrier horizon; execution remains shadow-only |
+
+### Current XAUUSD broker-data validation status (2026-12-28)
+
+Direct terminal import now stores **99,999 XAUUSD M15 broker bars** from
+2022-09-21 02:45 UTC through 2026-12-28 12:45 UTC and **35,198 H1 bars** from
+2021-01-03 23:00 UTC through 2026-12-28 12:00 UTC. The M15 request started in 2021,
+but the terminal only materialized about 100k M15 bars, so the usable M15 depth is
+approximately 4.25 years rather than the full requested window. The rows have no duplicate
+timestamps or invalid OHLC rows. Two feature-data defects were corrected during this validation:
+XAUUSD real volume is zero on this feed, so training now falls back to tick volume; and sparse
+calendar columns below the 20% coverage floor are excluded instead of being carried as mostly-empty features.
+
+
+The first direct importer incorrectly applied the current winter GMT+2 offset to every historical bar.
+Weekend-opening evidence for XAUUSD on MetaQuotes-Demo is consistent with an **EU-DST server clock**
+(GMT+2 winter / GMT+3 summer) and a New-York-anchored market open: after correction the first weekly
+bar is 22:00 UTC while US DST is active and 23:00 UTC in winter. `tools/import_mt5_live_bars.py` now
+uses per-bar DST-aware conversion (`eu-dst` default) and `tools/correct_mt5_import_dst.py` rewrote
+77,825 affected M15/H1 rows in the local database after creating a timestamped SQLite backup. Validation
+metrics produced before that correction are pipeline evidence only; activation screening must be rerun
+on corrected timestamps.
+
+Before the DST correction, the first complete cost-aware M15 screen used the micro-barrier configuration
+0.7 ATR stop / 0.8 ATR target / 12-bar time exit, realistic observed-entry costs
+(0.17 spread, 0.05 slippage per side, 0 commission pending round-trip confirmation),
+five walk-forward folds, a 10,000-bar frozen holdout, and 0.46 spread stress.
+Results:
+
+- Walk-forward: 154 trades, 55.8% win rate, **+0.071R expectancy**, profit factor **1.16**.
+- 2x slippage stress: still positive but thin, **+0.029R**, profit factor **1.06**.
+- 0.46 spread stress: negative, **-0.051R**, profit factor **0.90**; with 2x slippage, **-0.093R**.
+- Frozen final holdout (2026-07-20 to 2026-12-28): **zero trades**. The frozen consensus
+  abstention thresholds (0.78 long, 0.70 short) were never reached. This is not a losing result,
+  but it is also no forward evidence of usefulness.
+- Strict validation result: **failed / not activation-eligible**. The apparent walk-forward edge is
+  too fragile to spread stress and the model does not currently produce enough high-confidence out-of-sample signals.
+
+Important alignment caveat: that screen validates the pipeline, not the exact production EA.
+The current database bot is adaptive M15. The EA's normal adaptive barriers are 2.2/3.2 ATR,
+while its micro-scalp mode uses 0.7/0.8 ATR with a 45-minute maximum hold; 12 M15 bars are
+three hours. A production activation decision must validate the exact mode and execution logic,
+not merely a generic triple-barrier approximation.
+
+A second pre-correction screen moved the width closer to normal adaptive risk (2.2 ATR stop / 3.2 ATR target /
+64-bar time exit) while keeping the same walk-forward, costs, stress and holdout. Results:
+
+- Walk-forward: 140 trades, 45.0% win rate, **+0.056R expectancy**, profit factor **1.10**.
+- Cost share fell to 5.8% of gross winning profit because the stops are wider.
+- 0.46 spread stress remained barely positive: **+0.017R**, profit factor **1.03**.
+- Combined spread-stress plus 2x slippage was only **+0.004R**, profit factor **1.007** — effectively zero edge after frictions.
+- The distribution was unstable: 129 of 140 out-of-sample trades came from one fold, all were longs,
+  short-side consensus produced no executable trades, maximum losing streak was 21, and maximum drawdown was 35.5R.
+- Frozen final holdout: **zero trades**. Long consensus threshold 0.72 was never reached and short had no
+  consensus threshold.
+- Strict validation result: **failed / not activation-eligible**. Wider barriers reduce cost sensitivity,
+  but the learned signal remains sparse, one-sided and unstable.
+
+The first shadow inference from this artifact was recorded on the 2026-12-28 12:45 UTC closed bar:
+probability long 0.369, probability short 0.412, thresholds 0.72 / unavailable, signal **abstain**,
+shadow bias neutral, risk multiplier 0.00. Because it abstained, it creates no hypothetical trade outcome.
+That is the intended safety behavior, not evidence of an edge.
+
+
+Existing Strategy Tester evidence is also insufficient for activation:
+
+| EA evidence | Result | Why it is insufficient |
+|---|---|---|
+| 18-month adaptive baseline through 2026-12-20 | PF 0.92, net -$594 on $10k | Negative and mostly generated ticks, not a full real-tick test |
+| December 2026 adaptive validation | PF 0.72, net -$110 | Negative and the report did not establish real-tick coverage |
+| Structure sweep, 2025-06 to 2026-04 | PF 1.15, net +$767 | Sweep/fitted result, mostly generated ticks; cannot be treated as untouched evidence |
+| Structure variant, 2026-05-01 to 2026-06-24 | PF 1.04, net +$34, 36 trades | Real ticks reported, but weak edge and too few trades/regimes |
+
+Therefore autonomous trading correctly remains disabled. The minimum activation ladder is:
+
+1. Exact-mode historical screening passes net of costs across walk-forward folds.
+2. A frozen pre-holdout twin produces enough holdout trades and remains positive under slippage and audit-spread stress.
+3. The exact EA configuration passes model-4 Strategy Tester validation on a dense real-tick window, with journal inspection and risk-size reconciliation.
+4. Shadow/demo forward evidence accumulates for at least 2-3 months after the model and EA inputs are frozen.
+5. Only then may guarded autonomous demo trading be explicitly enabled, still with the kill switch, spread cap, position cap, daily-loss/drawdown guards, floating-loss shield, and catastrophic floor intact.
 
 ### Proposed XAUUSD scalping split
 

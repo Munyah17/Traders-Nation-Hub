@@ -1332,6 +1332,11 @@ function App() {
     selectTab('chat')
   }
 
+  function openChatProviderSetup() {
+    minimizeChatDock({ restoreFocus: false })
+    selectTab('ai')
+  }
+
   async function refreshNow() {
     setRefreshing(true)
     try {
@@ -1944,6 +1949,7 @@ function App() {
   const brokerAuditRun = brokerAudit?.run || {}
   const brokerQualityAlerts = Array.isArray(brokerAudit?.quality_alerts) ? brokerAudit.quality_alerts : []
   const xauAuditSymbol = brokerAuditSymbols.find((item) => item.symbol?.toUpperCase() === 'XAUUSD')
+  const selectedAiPreset = aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}
 
   return (
     <div className="shell">
@@ -2529,10 +2535,17 @@ function App() {
                 </div>
                 <Pill tone={aiStatus?.external_ai_configured ? 'good' : 'muted'}>{aiStatus?.external_ai_configured && aiStatus.provider ? `${aiStatus.provider.provider}/${aiStatus.provider.model}` : 'embedded rules'}</Pill>
               </div>
-              <Field label="Provider"><select name="ai-provider" autoComplete="off" value={aiConfigForm.provider} onChange={(e) => setAiConfigForm({ ...aiConfigForm, provider: e.target.value })}>{aiProviders.map((preset) => <option key={preset.name} value={preset.name}>{preset.name} ({preset.kind})</option>)}</select></Field>
-              <Field label="Model" hint={`Leave blank for the preset default${(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).default_model ? `: ${(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).default_model}` : ''}.`}><input name="ai-model" autoComplete="off" spellCheck={false} value={aiConfigForm.model} onChange={(e) => setAiConfigForm({ ...aiConfigForm, model: e.target.value })} /></Field>
-              <Field label="Base URL Override" hint="Only needed for custom or self-hosted endpoints."><input name="ai-base-url" autoComplete="off" spellCheck={false} placeholder={(aiProviders.find((preset) => preset.name === aiConfigForm.provider) || {}).base_url || ''} value={aiConfigForm.base_url} onChange={(e) => setAiConfigForm({ ...aiConfigForm, base_url: e.target.value })} /></Field>
-              <Field label="API Key" hint="Leave blank to keep the currently stored key."><input name="ai-api-key" type="password" autoComplete="off" value={aiConfigForm.api_key} onChange={(e) => setAiConfigForm({ ...aiConfigForm, api_key: e.target.value })} /></Field>
+              <Field label="Provider" hint={selectedAiPreset.has_stored_key ? 'An API key is already stored for this provider.' : selectedAiPreset.needs_key === false ? 'Runs locally — no API key needed.' : 'Requires an API key.'}>
+                <select name="ai-provider" autoComplete="off" value={aiConfigForm.provider} onChange={(e) => setAiConfigForm({ ...aiConfigForm, provider: e.target.value })}>
+                  {aiProviders.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}{preset.has_stored_key ? ' — key saved' : ''}</option>)}
+                </select>
+              </Field>
+              <Field label="Model" hint={`Free text — any model id the provider serves. Leave blank for the preset default${selectedAiPreset.default_model ? `: ${selectedAiPreset.default_model}` : ''}.`}>
+                <input name="ai-model" autoComplete="off" spellCheck={false} list="ai-model-suggestions" value={aiConfigForm.model} onChange={(e) => setAiConfigForm({ ...aiConfigForm, model: e.target.value })} />
+                <datalist id="ai-model-suggestions">{(selectedAiPreset.models || []).map((model) => <option key={model} value={model} />)}</datalist>
+              </Field>
+              <Field label="Base URL Override" hint="Only needed for custom or self-hosted endpoints."><input name="ai-base-url" autoComplete="off" spellCheck={false} placeholder={selectedAiPreset.base_url || ''} value={aiConfigForm.base_url} onChange={(e) => setAiConfigForm({ ...aiConfigForm, base_url: e.target.value })} /></Field>
+              <Field label="API Key" hint={selectedAiPreset.needs_key === false ? 'Not needed for local servers — leave blank.' : 'Leave blank to keep the currently stored key.'}><input name="ai-api-key" type="password" autoComplete="off" value={aiConfigForm.api_key} onChange={(e) => setAiConfigForm({ ...aiConfigForm, api_key: e.target.value })} /></Field>
               <div className="button-row">
                 <button type="submit" className="primary" disabled={busy === 'save-ai-config'}>{busy === 'save-ai-config' ? 'Saving…' : 'Save Provider'}</button>
                 <button type="button" className="danger" disabled={busy === 'clear-ai-config' || !aiStatus?.external_ai_configured} onClick={clearAiConfig}>{busy === 'clear-ai-config' ? 'Disabling…' : 'Disable External AI'}</button>
@@ -3594,8 +3607,8 @@ function App() {
 
           {!chatStatus?.provider_configured && (
             <div className="chat-dock-setup">
-              <p>No AI provider is configured yet.</p>
-              <button type="button" className="primary" onClick={openFullChatPage}>Set Up Chat</button>
+              <p>No AI provider is configured yet. Chat uses the AI Governor provider.</p>
+              <button type="button" className="primary" onClick={openChatProviderSetup}>Configure Provider</button>
             </div>
           )}
 

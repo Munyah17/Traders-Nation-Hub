@@ -1,7 +1,7 @@
 {
   "name": "money-more-app",
   "private": true,
-  "version": "0.0.33",
+  "version": "0.0.34",
   "type": "module",
   "scripts": {
     "prepare": "node tools/version-tracker.mjs install-hooks",

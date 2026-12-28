@@ -2460,6 +2460,7 @@ dialog::backdrop {
   color: var(--text);
   background: var(--dialog-bg);
   box-shadow: var(--dialog-shadow);
+  container: chat-dock / inline-size;
 }
 
 .chat-dock[open] {
@@ -2474,12 +2475,24 @@ dialog::backdrop {
 
 .chat-dock-header {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 10px;
   padding: 14px 14px 12px;
   border-bottom: 1px solid var(--border);
   background: var(--surface-subtle);
+}
+
+@container chat-dock (min-width: 620px) {
+  .chat-dock-header {
+    flex-direction: row;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .chat-dock-controls {
+    flex-wrap: nowrap;
+  }
 }
 
 .chat-dock-title-copy {

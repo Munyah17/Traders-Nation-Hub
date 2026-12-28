@@ -11,6 +11,7 @@ from ..services.ai_providers import (
     AIProviderError,
     PROVIDER_PRESETS,
     clear_provider_config,
+    provider_has_stored_key,
     resolve_provider_config,
     save_provider_config,
 )
@@ -41,7 +42,15 @@ def ai_status() -> dict:
 def list_providers() -> dict:
     return {
         "presets": [
-            {"name": name, "kind": preset["kind"], "base_url": preset["base_url"], "default_model": preset["default_model"]}
+            {
+                "name": name,
+                "kind": preset["kind"],
+                "base_url": preset["base_url"],
+                "default_model": preset["default_model"],
+                "models": preset.get("models", []),
+                "needs_key": preset.get("needs_key", True),
+                "has_stored_key": provider_has_stored_key(name),
+            }
             for name, preset in PROVIDER_PRESETS.items()
         ]
     }

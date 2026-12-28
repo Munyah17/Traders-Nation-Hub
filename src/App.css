@@ -905,8 +905,23 @@ td small {
   gap: 8px;
 }
 
+/* the generic .actions flex utility must not win on table cells: display:flex
+   on a td lifts it out of the table layout and produces unstable widths —
+   the action buttons ended up stacked instead of side by side. Keep the cell
+   in the table and let the inline-block buttons flow naturally. */
 td.actions {
-  min-width: 180px;
+  display: table-cell;
+  /* content width must fit two buttons side by side: roughly 170px of buttons
+     plus gap plus the cell's own 24px horizontal padding */
+  min-width: 200px;
+}
+
+td.actions button {
+  margin: 0 8px 4px 0;
+}
+
+td.actions button:last-child {
+  margin-right: 0;
 }
 
 .security-note {

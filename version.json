@@ -1,16 +1,24 @@
 {
-  "version": "0.0.34",
+  "version": "0.0.35",
   "increment": "0.0.1",
-  "buildCount": 34,
-  "updatedAt": "2026-12-28T14:19:51.177Z",
+  "buildCount": 35,
+  "updatedAt": "2026-12-28T14:27:26.208Z",
   "history": [
     {
-      "version": "0.0.34",
+      "version": "0.0.35",
       "commit": null,
-      "date": "2026-12-28T14:19:51.177Z",
+      "date": "2026-12-28T14:27:26.208Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.34",
+      "commit": "4f8cce9",
+      "date": "2026-12-28T16:19:51+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Expand AI provider presets to 18 providers with 84 model suggestions"
     },
     {
       "version": "0.0.33",

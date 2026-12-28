@@ -980,6 +980,7 @@ function App() {
   const [brokerAudit, setBrokerAudit] = useState(null)
   const [tradesLive, setTradesLive] = useState(null)
   const [executionQuality, setExecutionQuality] = useState(null)
+  const [tradeLearning, setTradeLearning] = useState(null)
   const [portfolioRisk, setPortfolioRisk] = useState(null)
   const [selectedReportId, setSelectedReportId] = useState('')
   const [reportDetail, setReportDetail] = useState(null)
@@ -1063,7 +1064,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -1087,6 +1088,7 @@ function App() {
       safe(api.get('/api/event-trading/outcomes'), null),
       safe(api.get('/api/broker-audit/latest'), null),
       safe(api.get('/api/trades/execution'), null),
+      safe(api.get('/api/trades/learning'), null),
       safe(api.get('/api/training/scalp-shadow'), null),
       safe(api.get('/api/risk/portfolio'), null),
       safe(api.get('/api/chat/status'), null),
@@ -1117,6 +1119,7 @@ function App() {
     setEventOutcomes(nextEventOutcomes)
     setBrokerAudit(nextBrokerAudit)
     setExecutionQuality(nextExecutionQuality)
+    setTradeLearning(nextTradeLearning)
     setScalpShadow(nextScalpShadow)
     setPortfolioRisk(nextPortfolioRisk)
     setChatStatus(nextChatStatus)
@@ -1883,6 +1886,15 @@ function App() {
   const executionSummary = executionQuality?.summary || {}
   const executionAttempts = Array.isArray(executionQuality?.latest_attempts) ? executionQuality.latest_attempts : []
   const executionBySymbol = Array.isArray(executionQuality?.by_symbol) ? executionQuality.by_symbol : []
+  const learningOverall = tradeLearning?.overall || {}
+  const learningDailyReviews = Array.isArray(tradeLearning?.daily_reviews) ? tradeLearning.daily_reviews : []
+  const latestLearningDay = learningDailyReviews[0] || null
+  const learningRecommendations = Array.isArray(tradeLearning?.recommendations) ? tradeLearning.recommendations : []
+  const learningSegments = Array.isArray(tradeLearning?.segments) ? tradeLearning.segments : []
+  const topLearningSegments = learningSegments
+    .filter((segment) => ['symbol', 'setup', 'exit_reason', 'open_hour', 'volatility_regime', 'trend_regime', 'volume_regime', 'entry_delay_bucket'].includes(segment.dimension) && (segment.trades || 0) >= 2 && !['unattributed', 'unknown'].includes(segment.key))
+    .sort((left, right) => Math.abs(right.net_profit || 0) - Math.abs(left.net_profit || 0))
+    .slice(0, 8)
   const gateStatuses = Array.isArray(eaStatus?.gate_status) ? eaStatus.gate_status : []
   const winningTradesLabel = `${winningTradeCount} winning closed ${winningTradeCount === 1 ? 'trade' : 'trades'}`
   const losingTradesLabel = `${losingTradeCount} losing closed ${losingTradeCount === 1 ? 'trade' : 'trades'}`
@@ -2986,6 +2998,102 @@ function App() {
                   <Card title="Money Lost" value={formatSignedAccountMoney(tradesLive.analytics?.gross_loss)} detail={losingTradesLabel} tone={signedTone(tradesLive.analytics?.gross_loss)} />
                   <Card title="Cost Impact" value={formatSignedAccountMoney(tradeCostImpact)} detail={`commission ${formatSignedAccountMoney(totalTradeCommission)} · swap ${formatSignedAccountMoney(totalTradeSwap)}`} tone={signedTone(tradeCostImpact)} />
                 </div>
+
+                <section className="panel wide" aria-label="End-of-day trade learning">
+                  <div className="panel-header">
+                    <div>
+                      <h2>End-of-Day Learning</h2>
+                      <p>Persistent net-profit evidence from real closed round trips, grouped by terminal server day. Recommendations are observational and never self-apply.</p>
+                    </div>
+                    <Pill tone={tradeLearning?.available ? 'good' : 'muted'}>{tradeLearning?.available ? `${learningOverall.trades || 0} preserved` : 'waiting'}</Pill>
+                  </div>
+                  {!tradeLearning?.available ? (
+                    <EmptyState title="No learning memory yet">{tradeLearning?.message || 'Closed MT5 round trips will be preserved here after trades close.'}</EmptyState>
+                  ) : (
+                    <>
+                      <div className="stats-grid compact-stats" role="group" aria-label="Learning summary">
+                        <Card title="Latest Day Net" value={formatSignedAccountMoney(latestLearningDay?.net_profit)} detail={latestLearningDay ? `${latestLearningDay.day} · ${latestLearningDay.trades} trades` : 'no completed day'} tone={signedTone(latestLearningDay?.net_profit)} />
+                        <Card title="Expectancy / Trade" value={formatSignedAccountMoney(learningOverall.expectancy)} detail={`${learningOverall.trades || 0} closed round trips`} tone={signedTone(learningOverall.expectancy)} />
+                        <Card title="Payoff Ratio" value={formatNumber(learningOverall.payoff_ratio, 2)} detail={`avg win ${formatSignedAccountMoney(learningOverall.average_win)} · avg loss ${formatSignedAccountMoney(learningOverall.average_loss)}`} tone={(learningOverall.payoff_ratio || 0) >= 1 ? 'good' : 'warn'} />
+                        <Card title="Cost Drag" value={learningOverall.cost_share_of_gross_profit !== null && learningOverall.cost_share_of_gross_profit !== undefined ? formatPercent(learningOverall.cost_share_of_gross_profit * 100) : '—'} detail={`${formatSignedAccountMoney(learningOverall.cost_amount)} measured costs`} tone={(learningOverall.cost_share_of_gross_profit || 0) > 0.15 ? 'warn' : 'neutral'} />
+                      </div>
+                      <div className="metric-strip" role="group" aria-label="Learning risk evidence">
+                        <span>Worst-loss share <strong>{learningOverall.worst_loss_share_of_gross_profit !== null && learningOverall.worst_loss_share_of_gross_profit !== undefined ? formatPercent(learningOverall.worst_loss_share_of_gross_profit * 100) : '—'}</strong></span>
+                        <span>Max losing streak <strong>{learningOverall.max_losing_streak || 0}</strong></span>
+                        <span>Profit factor <strong>{formatNumber(learningOverall.profit_factor, 2)}</strong></span>
+                        <span>Setup attribution <strong>{tradeLearning.coverage?.setup_coverage !== null && tradeLearning.coverage?.setup_coverage !== undefined ? formatPercent((tradeLearning.coverage?.setup_coverage || 0) * 100) : '—'}</strong></span>
+                        <span>Exit-reason attribution <strong>{tradeLearning.coverage?.exit_reason_coverage !== null && tradeLearning.coverage?.exit_reason_coverage !== undefined ? formatPercent((tradeLearning.coverage?.exit_reason_coverage || 0) * 100) : '—'}</strong></span>
+                        <span>Market-context join <strong>{tradeLearning.coverage?.market_context_coverage !== null && tradeLearning.coverage?.market_context_coverage !== undefined ? formatPercent((tradeLearning.coverage?.market_context_coverage || 0) * 100) : '—'}</strong></span>
+                      </div>
+
+                      <h3>Learning Signals</h3>
+                      <div className="decision-list compact-list">
+                        {learningRecommendations.slice(0, 6).map((item) => (
+                          <article key={`${item.category}-${item.title}`}>
+                            <div className="record-heading">
+                              <strong>{item.title}</strong>
+                              <Pill tone={item.severity === 'critical' ? 'bad' : item.severity === 'warning' ? 'warn' : 'neutral'}>{item.category}</Pill>
+                            </div>
+                            <small>{item.evidence}</small>
+                            <p>{item.recommendation}</p>
+                          </article>
+                        ))}
+                        {!learningRecommendations.length && <EmptyState title="No learning signal yet">More closed trades are required before amplification or correction candidates can be trusted.</EmptyState>}
+                      </div>
+
+                      {topLearningSegments.length ? (
+                        <>
+                          <h3>Strongest Evidence Slices</h3>
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr><th scope="col">Slice</th><th scope="col">Trades</th><th scope="col">Net</th><th scope="col">Expectancy</th><th scope="col">PF</th><th scope="col">Payoff</th></tr>
+                              </thead>
+                              <tbody>
+                                {topLearningSegments.map((segment) => (
+                                  <tr key={`${segment.dimension}-${segment.key}`}>
+                                    <td><strong>{segment.dimension}</strong><small>{segment.key}</small></td>
+                                    <td>{segment.trades}</td>
+                                    <td className={segment.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(segment.net_profit)}</td>
+                                    <td className={segment.expectancy >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(segment.expectancy)}</td>
+                                    <td>{formatNumber(segment.profit_factor, 2)}</td>
+                                    <td>{formatNumber(segment.payoff_ratio, 2)}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      ) : null}
+
+                      {learningDailyReviews.length ? (
+                        <>
+                          <h3>Recent Server-Day Reviews</h3>
+                          <div className="table-wrap">
+                            <table>
+                              <thead>
+                                <tr><th scope="col">Day</th><th scope="col">Trades</th><th scope="col">Net</th><th scope="col">Expectancy</th><th scope="col">Worst Loss</th><th scope="col">Cost Drag</th></tr>
+                              </thead>
+                              <tbody>
+                                {learningDailyReviews.slice(0, 7).map((day) => (
+                                  <tr key={`${day.account}-${day.magic}-${day.day}`}>
+                                    <td><strong translate="no">{day.day}</strong></td>
+                                    <td>{day.trades} · {day.wins}W/{day.losses}L</td>
+                                    <td className={day.net_profit >= 0 ? 'profit-positive' : 'profit-negative'}>{formatSignedAccountMoney(day.net_profit)}</td>
+                                    <td>{formatSignedAccountMoney(day.expectancy)}</td>
+                                    <td className="profit-negative">{formatSignedAccountMoney(day.worst_loss)}</td>
+                                    <td>{day.cost_share_of_gross_profit !== null && day.cost_share_of_gross_profit !== undefined ? formatPercent(day.cost_share_of_gross_profit * 100) : '—'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          </div>
+                        </>
+                      ) : null}
+                      <p className="muted-text">Times are terminal server times. These signals cannot raise risk, disable protections, or rewrite control files automatically; amplification requires out-of-sample/demo validation and explicit approval.</p>
+                    </>
+                  )}
+                </section>
 
                 <section className="panel wide">
                   <div className="panel-header">

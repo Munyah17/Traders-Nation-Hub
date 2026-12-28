@@ -15,6 +15,7 @@ from .services.ai_outcomes import evaluate_pending_outcomes
 from .services.scalp_shadow import maintain_scalp_shadow
 from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
+from .services.trade_learning import refresh_trade_learning_if_needed
 
 
 def _read_app_version() -> str:
@@ -42,6 +43,10 @@ async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
             pass
         try:
             await asyncio.to_thread(maintain_scalp_shadow)
+        except Exception:
+            pass
+        try:
+            await asyncio.to_thread(refresh_trade_learning_if_needed)
         except Exception:
             pass
         await asyncio.sleep(interval_seconds)

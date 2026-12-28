@@ -266,6 +266,93 @@ CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
 CREATE INDEX IF NOT EXISTS idx_scalp_shadow_lookup
     ON scalp_shadow_predictions(symbol,timeframe,source,bar_timestamp);
 
+CREATE TABLE IF NOT EXISTS trade_learning_round_trips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL DEFAULT 0,
+    magic INTEGER NOT NULL DEFAULT 0,
+    position_id INTEGER NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT '',
+    volume REAL NOT NULL DEFAULT 0,
+    open_time TEXT NOT NULL DEFAULT '',
+    close_time TEXT NOT NULL DEFAULT '',
+    open_day TEXT NOT NULL DEFAULT '',
+    close_day TEXT NOT NULL DEFAULT '',
+    open_price REAL,
+    close_price REAL,
+    profit REAL NOT NULL DEFAULT 0,
+    commission REAL NOT NULL DEFAULT 0,
+    swap REAL NOT NULL DEFAULT 0,
+    cost_amount REAL NOT NULL DEFAULT 0,
+    gross_before_cost REAL NOT NULL DEFAULT 0,
+    closed INTEGER NOT NULL DEFAULT 0,
+    entry_ticket INTEGER NOT NULL DEFAULT 0,
+    entry_order INTEGER NOT NULL DEFAULT 0,
+    exit_ticket INTEGER NOT NULL DEFAULT 0,
+    exit_order INTEGER NOT NULL DEFAULT 0,
+    entry_comment TEXT NOT NULL DEFAULT '',
+    exit_comment TEXT NOT NULL DEFAULT '',
+    setup TEXT NOT NULL DEFAULT '',
+    strategy_mode TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL DEFAULT '',
+    spread_points REAL,
+    slippage_points REAL,
+    intended_price REAL,
+    executed_price REAL,
+    stop_price REAL,
+    target_price REAL,
+    control_version INTEGER,
+    event_phase INTEGER,
+    minutes_to_session_end REAL,
+    exit_reason TEXT NOT NULL DEFAULT '',
+    duration_minutes REAL,
+    open_hour INTEGER,
+    close_hour INTEGER,
+    open_weekday INTEGER,
+    close_weekday INTEGER,
+    attribution TEXT NOT NULL DEFAULT '',
+    market_context TEXT NOT NULL DEFAULT '{}',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(account,magic,position_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_learning_trips_close
+    ON trade_learning_round_trips(close_day,closed,profit);
+
+CREATE INDEX IF NOT EXISTS idx_trade_learning_trips_setup
+    ON trade_learning_round_trips(symbol,setup,closed);
+
+CREATE TABLE IF NOT EXISTS trade_learning_daily_reviews (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL DEFAULT 0,
+    magic INTEGER NOT NULL DEFAULT 0,
+    day TEXT NOT NULL,
+    trades INTEGER NOT NULL DEFAULT 0,
+    wins INTEGER NOT NULL DEFAULT 0,
+    losses INTEGER NOT NULL DEFAULT 0,
+    net_profit REAL NOT NULL DEFAULT 0,
+    gross_profit REAL NOT NULL DEFAULT 0,
+    gross_loss REAL NOT NULL DEFAULT 0,
+    expectancy REAL,
+    profit_factor REAL,
+    payoff_ratio REAL,
+    cost_amount REAL NOT NULL DEFAULT 0,
+    cost_share_of_gross_profit REAL,
+    worst_loss REAL NOT NULL DEFAULT 0,
+    worst_loss_share_of_gross_profit REAL,
+    max_losing_streak INTEGER NOT NULL DEFAULT 0,
+    recommendations TEXT NOT NULL DEFAULT '[]',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(account,magic,day)
+);
+
+CREATE INDEX IF NOT EXISTS idx_trade_learning_daily_day
+    ON trade_learning_daily_reviews(day);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -319,9 +406,70 @@ def connect() -> sqlite3.Connection:
     return conn
 
 
+def migrate_trade_learning_round_trips(conn: sqlite3.Connection) -> None:
+    learning_columns = {row[1] for row in conn.execute("PRAGMA table_info(trade_learning_round_trips)")}
+    learning_migrations = {
+        "account": "ALTER TABLE trade_learning_round_trips ADD COLUMN account INTEGER NOT NULL DEFAULT 0",
+        "magic": "ALTER TABLE trade_learning_round_trips ADD COLUMN magic INTEGER NOT NULL DEFAULT 0",
+        "position_id": "ALTER TABLE trade_learning_round_trips ADD COLUMN position_id INTEGER NOT NULL DEFAULT 0",
+        "symbol": "ALTER TABLE trade_learning_round_trips ADD COLUMN symbol TEXT NOT NULL DEFAULT ''",
+        "direction": "ALTER TABLE trade_learning_round_trips ADD COLUMN direction TEXT NOT NULL DEFAULT ''",
+        "volume": "ALTER TABLE trade_learning_round_trips ADD COLUMN volume REAL NOT NULL DEFAULT 0",
+        "open_time": "ALTER TABLE trade_learning_round_trips ADD COLUMN open_time TEXT NOT NULL DEFAULT ''",
+        "close_time": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_time TEXT NOT NULL DEFAULT ''",
+        "open_day": "ALTER TABLE trade_learning_round_trips ADD COLUMN open_day TEXT NOT NULL DEFAULT ''",
+        "close_day": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_day TEXT NOT NULL DEFAULT ''",
+        "open_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN open_price REAL",
+        "close_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_price REAL",
+        "profit": "ALTER TABLE trade_learning_round_trips ADD COLUMN profit REAL NOT NULL DEFAULT 0",
+        "commission": "ALTER TABLE trade_learning_round_trips ADD COLUMN commission REAL NOT NULL DEFAULT 0",
+        "swap": "ALTER TABLE trade_learning_round_trips ADD COLUMN swap REAL NOT NULL DEFAULT 0",
+        "cost_amount": "ALTER TABLE trade_learning_round_trips ADD COLUMN cost_amount REAL NOT NULL DEFAULT 0",
+        "gross_before_cost": "ALTER TABLE trade_learning_round_trips ADD COLUMN gross_before_cost REAL NOT NULL DEFAULT 0",
+        "closed": "ALTER TABLE trade_learning_round_trips ADD COLUMN closed INTEGER NOT NULL DEFAULT 0",
+        "entry_ticket": "ALTER TABLE trade_learning_round_trips ADD COLUMN entry_ticket INTEGER NOT NULL DEFAULT 0",
+        "entry_order": "ALTER TABLE trade_learning_round_trips ADD COLUMN entry_order INTEGER NOT NULL DEFAULT 0",
+        "exit_ticket": "ALTER TABLE trade_learning_round_trips ADD COLUMN exit_ticket INTEGER NOT NULL DEFAULT 0",
+        "exit_order": "ALTER TABLE trade_learning_round_trips ADD COLUMN exit_order INTEGER NOT NULL DEFAULT 0",
+        "entry_comment": "ALTER TABLE trade_learning_round_trips ADD COLUMN entry_comment TEXT NOT NULL DEFAULT ''",
+        "exit_comment": "ALTER TABLE trade_learning_round_trips ADD COLUMN exit_comment TEXT NOT NULL DEFAULT ''",
+        "setup": "ALTER TABLE trade_learning_round_trips ADD COLUMN setup TEXT NOT NULL DEFAULT ''",
+        "strategy_mode": "ALTER TABLE trade_learning_round_trips ADD COLUMN strategy_mode TEXT NOT NULL DEFAULT ''",
+        "timeframe": "ALTER TABLE trade_learning_round_trips ADD COLUMN timeframe TEXT NOT NULL DEFAULT ''",
+        "spread_points": "ALTER TABLE trade_learning_round_trips ADD COLUMN spread_points REAL",
+        "slippage_points": "ALTER TABLE trade_learning_round_trips ADD COLUMN slippage_points REAL",
+        "intended_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN intended_price REAL",
+        "executed_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN executed_price REAL",
+        "stop_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN stop_price REAL",
+        "target_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN target_price REAL",
+        "control_version": "ALTER TABLE trade_learning_round_trips ADD COLUMN control_version INTEGER",
+        "event_phase": "ALTER TABLE trade_learning_round_trips ADD COLUMN event_phase INTEGER",
+        "minutes_to_session_end": "ALTER TABLE trade_learning_round_trips ADD COLUMN minutes_to_session_end REAL",
+        "exit_reason": "ALTER TABLE trade_learning_round_trips ADD COLUMN exit_reason TEXT NOT NULL DEFAULT ''",
+        "duration_minutes": "ALTER TABLE trade_learning_round_trips ADD COLUMN duration_minutes REAL",
+        "open_hour": "ALTER TABLE trade_learning_round_trips ADD COLUMN open_hour INTEGER",
+        "close_hour": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_hour INTEGER",
+        "open_weekday": "ALTER TABLE trade_learning_round_trips ADD COLUMN open_weekday INTEGER",
+        "close_weekday": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_weekday INTEGER",
+        "attribution": "ALTER TABLE trade_learning_round_trips ADD COLUMN attribution TEXT NOT NULL DEFAULT ''",
+        "market_context": "ALTER TABLE trade_learning_round_trips ADD COLUMN market_context TEXT NOT NULL DEFAULT '{}'",
+        "payload": "ALTER TABLE trade_learning_round_trips ADD COLUMN payload TEXT NOT NULL DEFAULT '{}'",
+        "created_at": "ALTER TABLE trade_learning_round_trips ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
+        "updated_at": "ALTER TABLE trade_learning_round_trips ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+    }
+    if learning_columns:
+        for column, statement in learning_migrations.items():
+            if column not in learning_columns:
+                conn.execute(statement)
+        conn.execute("UPDATE trade_learning_round_trips SET created_at=CURRENT_TIMESTAMP WHERE created_at=''")
+        conn.execute("UPDATE trade_learning_round_trips SET updated_at=CURRENT_TIMESTAMP WHERE updated_at=''")
+
+
 def init_db() -> None:
     with closing(connect()) as conn:
+        migrate_trade_learning_round_trips(conn)
         conn.executescript(SCHEMA)
+        migrate_trade_learning_round_trips(conn)
         bot_columns = {row[1] for row in conn.execute("PRAGMA table_info(bots)")}
         if "magic" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN magic INTEGER NOT NULL DEFAULT 90241001")

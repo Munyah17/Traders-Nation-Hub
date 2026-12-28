@@ -83,6 +83,12 @@ def build_round_trips(deals: list[dict]) -> list[dict]:
             "closed": exit_deal is not None,
             "magic": entry.get("magic", 0),
             "comment": entry.get("comment", ""),
+            "entry_ticket": int(entry.get("ticket") or 0),
+            "entry_order": int(entry.get("order") or 0),
+            "exit_ticket": int(exit_deal.get("ticket") or 0) if exit_deal else 0,
+            "exit_order": int(exit_deal.get("order") or 0) if exit_deal else 0,
+            "exit_type": exit_deal.get("type", "") if exit_deal else "",
+            "exit_comment": exit_deal.get("comment", "") if exit_deal else "",
         })
     trips.sort(key=lambda item: item["open_time"])
     return trips
@@ -95,6 +101,19 @@ def summarize(round_trips: list[dict]) -> dict:
     gross_profit = sum(t["profit"] for t in winners)
     gross_loss = sum(t["profit"] for t in losers)
     net = gross_profit + gross_loss
+    average_win = sum(t["profit"] for t in winners) / len(winners) if winners else None
+    average_loss = sum(t["profit"] for t in losers) / len(losers) if losers else None
+    worst_trade = min((t["profit"] for t in closed), default=0.0)
+    cost_impact = sum(float(t.get("commission") or 0) + float(t.get("swap") or 0) for t in closed)
+    gross_before_cost = sum(t["profit"] - (float(t.get("commission") or 0) + float(t.get("swap") or 0)) for t in winners)
+    losing_streak = 0
+    max_losing_streak = 0
+    for trip in sorted(closed, key=lambda item: item.get("close_time") or item.get("open_time") or ""):
+        if trip["profit"] < 0:
+            losing_streak += 1
+            max_losing_streak = max(max_losing_streak, losing_streak)
+        else:
+            losing_streak = 0
     by_symbol: dict[str, dict] = {}
     for trip in closed:
         bucket = by_symbol.setdefault(trip["symbol"] or "unknown", {"trades": 0, "profit": 0.0, "wins": 0})
@@ -111,9 +130,18 @@ def summarize(round_trips: list[dict]) -> dict:
         "gross_profit": round(gross_profit, 2),
         "gross_loss": round(gross_loss, 2),
         "net_profit": round(net, 2),
+        "expectancy": round(net / len(closed), 2) if closed else None,
+        "average_win": round(average_win, 2) if average_win is not None else None,
+        "average_loss": round(average_loss, 2) if average_loss is not None else None,
+        "payoff_ratio": round(average_win / abs(average_loss), 2) if average_win is not None and average_loss not in (None, 0) else None,
         "profit_factor": round(gross_profit / abs(gross_loss), 2) if gross_loss else None,
         "best_trade": round(max((t["profit"] for t in closed), default=0.0), 2),
-        "worst_trade": round(min((t["profit"] for t in closed), default=0.0), 2),
+        "worst_trade": round(worst_trade, 2),
+        "cost_impact": round(cost_impact, 2),
+        "cost_share_of_gross_profit": round(abs(cost_impact) / gross_before_cost, 4) if gross_before_cost > 0 and cost_impact < 0 else None,
+        "worst_loss_share_of_gross_profit": round(abs(worst_trade) / gross_profit, 4) if worst_trade < 0 and gross_profit > 0 else None,
+        "max_losing_streak": max_losing_streak,
+        "current_losing_streak": losing_streak,
         "by_symbol": [{"symbol": symbol, **bucket} for symbol, bucket in sorted(by_symbol.items())],
     }
 

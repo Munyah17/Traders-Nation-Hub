@@ -1050,11 +1050,13 @@ void WriteExecutionAttempt(const int index, const ENUM_ORDER_TYPE type, const do
    string retcode_description = g_traders[index].LastRetcodeDescription();
    if(retcode == 0 && retcode_description == "" && !opened)
       retcode_description = "local validation rejected before order submission";
+   int minutes_to_session_end = SkMinutesToSessionEnd(symbol, TimeCurrent());
    string extra = "opened=" + (opened ? "true" : "false")
                   + ";mode=" + EffectiveStrategyMode(control)
                   + ";event_phase=" + IntegerToString(EventPhase(control))
                   + ";control_version=" + IntegerToString((long)control.control_version)
-                  + ";timeframe=" + EnumToString(g_active_timeframe);
+                  + ";timeframe=" + EnumToString(g_active_timeframe)
+                  + ";minutes_to_session_end=" + IntegerToString(minutes_to_session_end);
    AppendExecutionRow("attempt", setup_reason, symbol,
                       g_traders[index].LastOrder() > 0 ? IntegerToString((long)g_traders[index].LastOrder()) : "",
                       g_traders[index].LastDeal() > 0 ? IntegerToString((long)g_traders[index].LastDeal()) : "",
@@ -1074,6 +1076,53 @@ void WriteExecutionAttempt(const int index, const ENUM_ORDER_TYPE type, const do
   }
 
 //+------------------------------------------------------------------+
+void WriteExitIntents(const int index, const string reason, const MMControl &control)
+  {
+   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+      return;
+   string symbol = g_symbols[index];
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   MqlTick tick;
+   bool have_tick = SymbolInfoTick(symbol, tick);
+   double spread_points = have_tick && point > 0.0 ? (tick.ask - tick.bid) / point : 0.0;
+   int minutes_to_session_end = SkMinutesToSessionEnd(symbol, TimeCurrent());
+   for(int i = PositionsTotal() - 1; i >= 0; i--)
+     {
+      ulong ticket = PositionGetTicket(i);
+      if(ticket == 0)
+         continue;
+      if((ulong)PositionGetInteger(POSITION_MAGIC) != InpMagic || PositionGetString(POSITION_SYMBOL) != symbol)
+         continue;
+      bool buy = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+      string extra = "mode=" + EffectiveStrategyMode(control)
+                     + ";event_phase=" + IntegerToString(EventPhase(control))
+                     + ";control_version=" + IntegerToString((long)control.control_version)
+                     + ";timeframe=" + EnumToString(g_active_timeframe)
+                     + ";minutes_to_session_end=" + IntegerToString(minutes_to_session_end);
+      AppendExecutionRow("exit-intent", reason, symbol,
+                         "", "", IntegerToString(PositionGetInteger(POSITION_IDENTIFIER)),
+                         buy ? "buy" : "sell",
+                         DoubleToString(PositionGetDouble(POSITION_VOLUME), 2),
+                         DoubleToString(PositionGetDouble(POSITION_PRICE_OPEN), 8),
+                         DoubleToString(PositionGetDouble(POSITION_PRICE_CURRENT), 8),
+                         "",
+                         have_tick ? DoubleToString(spread_points, 2) : "",
+                         PositionGetDouble(POSITION_SL) > 0.0 ? DoubleToString(PositionGetDouble(POSITION_SL), 8) : "",
+                         PositionGetDouble(POSITION_TP) > 0.0 ? DoubleToString(PositionGetDouble(POSITION_TP), 8) : "",
+                         "",
+                         "EA requested protective close",
+                         PositionGetString(POSITION_COMMENT),
+                         extra);
+     }
+  }
+
+//+------------------------------------------------------------------+
+void CloseAllWithTelemetry(const int index, const string reason, const MMControl &control)
+  {
+   WriteExitIntents(index, reason, control);
+   g_traders[index].CloseAll(reason);
+  }
+
 //+------------------------------------------------------------------+
 bool BiasAllows(const MMControl &control, const int direction)
   {
@@ -1330,7 +1379,7 @@ void ManageSessionRisk(const int index, const MMControl &control)
       return;
    int left = SkMinutesToSessionEnd(g_symbols[index], TimeCurrent());
    if(left >= 0 && left <= InpScalpFlattenBeforeEndMinutes)
-      g_traders[index].CloseAll("scalp session-end flatten");
+      CloseAllWithTelemetry(index, "scalp session-end flatten", control);
   }
 
 //+------------------------------------------------------------------+
@@ -1359,7 +1408,7 @@ void ManageTimeExits(const int index, const MMControl &control)
          PrintFormat("[EXIT] %s %s for #%I64u", symbol,
                      scalp_hit ? "micro-scalp maximum holding minutes reached" : "maximum holding period reached",
                      ticket);
-         g_traders[index].CloseAll(scalp_hit ? "micro-scalp time exit" : "maximum holding period");
+         CloseAllWithTelemetry(index, scalp_hit ? "micro-scalp time exit" : "maximum holding period", control);
          break;
         }
      }
@@ -1429,26 +1478,26 @@ bool EnforceGuards(const MMControl &control)
      {
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
-            g_traders[i].CloseAll("catastrophic equity floor");
+            CloseAllWithTelemetry(i, "catastrophic equity floor", control);
       return false;
      }
    if(control.kill_switch || control.news_block)
      {
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
-            g_traders[i].CloseAll(control.kill_switch ? "dashboard kill switch" : "AI news block");
+            CloseAllWithTelemetry(i, control.kill_switch ? "dashboard kill switch" : "AI news block", control);
       return false;
      }
    bool drawdown_override = CatastrophicOverrideActive(control);
    if(!drawdown_override && g_guard.ShieldHit())
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
-            g_traders[i].CloseAll("floating-loss shield");
+            CloseAllWithTelemetry(i, "floating-loss shield", control);
    if(!drawdown_override && g_guard.Halted())
      {
       for(int i = 0; i < g_symbol_count; i++)
          if(g_symbols[i] != "")
-            g_traders[i].CloseAll("account loss limit");
+            CloseAllWithTelemetry(i, "account loss limit", control);
       return false;
      }
    return true;

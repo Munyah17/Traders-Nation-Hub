@@ -1,16 +1,24 @@
 {
-  "version": "0.0.29",
+  "version": "0.0.30",
   "increment": "0.0.1",
-  "buildCount": 29,
-  "updatedAt": "2026-12-28T13:44:00.907Z",
+  "buildCount": 30,
+  "updatedAt": "2026-12-28T13:44:57.231Z",
   "history": [
     {
-      "version": "0.0.29",
+      "version": "0.0.30",
       "commit": null,
-      "date": "2026-12-28T13:44:00.907Z",
+      "date": "2026-12-28T13:44:57.231Z",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Application build"
+    },
+    {
+      "version": "0.0.29",
+      "commit": "6431189",
+      "date": "2026-12-28T15:44:00+02:00",
       "author": "Munyah17",
       "type": "commit",
-      "summary": "Repository commit"
+      "summary": "Fix cramped Event Trading evidence layout and stat-card responsiveness"
     },
     {
       "version": "0.0.28",

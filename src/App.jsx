@@ -3102,7 +3102,7 @@ function App() {
             </div>
             <p className="muted-text report-total-note">These totals are arithmetic sums across every stored report, not account P&L. Parameter sweeps and overlapping validation windows are counted as separate evidence and can double-count the same market period.</p>
             {testerReportRiskOvershoots.length > 0 && (
-              <div className="error-banner report-risk-banner" role="status">
+              <div className="error-banner report-risk-banner">
                 <strong>Loss-size warning</strong>
                 <span>
                   {testerReportRiskOvershoots.length} stored {testerReportRiskOvershoots.length === 1 ? 'run has' : 'runs have'} a largest losing trade above the configured stop-risk budget.

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.44",
+  "version": "0.0.45",
   "increment": "0.0.1",
-  "buildCount": 44,
-  "updatedAt": "2026-12-28T16:10:15.402Z",
+  "buildCount": 45,
+  "updatedAt": "2026-12-28T16:20:38.237Z",
   "history": [
     {
-      "version": "0.0.44",
+      "version": "0.0.45",
       "commit": null,
-      "date": "2026-12-28T16:10:15.402Z",
+      "date": "2026-12-28T16:20:38.237Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.44",
+      "commit": "f455f06",
+      "date": "2026-12-28T18:10:15+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Use a branded Money More favicon set"
     },
     {
       "version": "0.0.43",

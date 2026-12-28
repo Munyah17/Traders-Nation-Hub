@@ -1,7 +1,9 @@
-import { Children, cloneElement, isValidElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { Children, cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
+import { useColorScheme } from './lib/useColorScheme'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
+import ProfileMenu from './components/ProfileMenu'
 import './App.css'
 
 const emptyAccount = {
@@ -209,73 +211,6 @@ function tabFromLocation() {
   return navigation.some((item) => item.id === requested) ? requested : 'overview'
 }
 
-const COLOR_SCHEME_STORAGE_KEY = 'color-scheme'
-
-function normalizeColorScheme(value) {
-  return value === 'light' || value === 'dark' ? value : null
-}
-
-function readStoredColorScheme() {
-  try {
-    return normalizeColorScheme(window.localStorage.getItem(COLOR_SCHEME_STORAGE_KEY))
-  } catch {
-    return null
-  }
-}
-
-function readSystemColorScheme() {
-  return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
-}
-
-function persistColorScheme(value) {
-  try {
-    if (value) window.localStorage.setItem(COLOR_SCHEME_STORAGE_KEY, value)
-    else window.localStorage.removeItem(COLOR_SCHEME_STORAGE_KEY)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function useColorScheme() {
-  const [storedColorScheme, setStoredColorScheme] = useState(readStoredColorScheme)
-  const [systemColorScheme, setSystemColorScheme] = useState(readSystemColorScheme)
-  const renderedColorScheme = storedColorScheme || systemColorScheme
-
-  useEffect(() => {
-    const systemMedia = window.matchMedia('(prefers-color-scheme: dark)')
-    const handleSystemChange = (event) => {
-      setSystemColorScheme(event.matches ? 'dark' : 'light')
-    }
-    const handleStorage = (event) => {
-      if (event.key !== null && event.key !== COLOR_SCHEME_STORAGE_KEY) return
-      setStoredColorScheme(normalizeColorScheme(event.newValue))
-    }
-    systemMedia.addEventListener('change', handleSystemChange)
-    window.addEventListener('storage', handleStorage)
-    return () => {
-      systemMedia.removeEventListener('change', handleSystemChange)
-      window.removeEventListener('storage', handleStorage)
-    }
-  }, [])
-
-  useLayoutEffect(() => {
-    const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]')
-    if (colorSchemeMeta) colorSchemeMeta.content = storedColorScheme || 'light dark'
-    const themeColorMeta = document.querySelector('meta[name="theme-color"]')
-    if (themeColorMeta) themeColorMeta.content = renderedColorScheme === 'dark' ? '#090c0f' : '#ffffff'
-  }, [storedColorScheme, renderedColorScheme])
-
-  const toggleColorScheme = useCallback(() => {
-    const targetScheme = renderedColorScheme === 'dark' ? 'light' : 'dark'
-    const nextStoredScheme = targetScheme === systemColorScheme ? null : targetScheme
-    persistColorScheme(nextStoredScheme)
-    setStoredColorScheme(nextStoredScheme)
-  }, [renderedColorScheme, systemColorScheme])
-
-  return { renderedColorScheme, toggleColorScheme }
-}
-
 function SunIcon() {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -298,15 +233,6 @@ function ChatBubbleIcon() {
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
       <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
       <path d="M8 10h8M8 14h5" />
-    </svg>
-  )
-}
-
-function ProfileIcon() {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <circle cx="12" cy="8" r="3.6" />
-      <path d="M5.5 19.5c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5" />
     </svg>
   )
 }
@@ -992,7 +918,21 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [desktopLayout, setDesktopLayout] = useState(() => window.matchMedia('(min-width: 1181px)').matches)
   const [paused, setPaused] = useState(false)
+  const [refreshIntervalMs, setRefreshIntervalMs] = useState(() => {
+    try {
+      const stored = Number(window.localStorage.getItem('moneymore_refresh_interval_ms'))
+      return [5000, 10000, 30000, 60000].includes(stored) ? stored : 10000
+    } catch {
+      return 10000
+    }
+  })
   const [noticeHovered, setNoticeHovered] = useState(false)
+  const handleRefreshIntervalChange = useCallback((ms) => {
+    try {
+      window.localStorage.setItem('moneymore_refresh_interval_ms', String(ms))
+    } catch { /* storage unavailable */ }
+    setRefreshIntervalMs(ms)
+  }, [])
   const [confirmation, setConfirmation] = useState(null)
   const [health, setHealth] = useState(null)
   const [accounts, setAccounts] = useState([])
@@ -1186,12 +1126,12 @@ function App() {
   useEffect(() => {
     if (paused) return undefined
     const initial = window.setTimeout(load, 0)
-    const timer = window.setInterval(load, 10000)
+    const timer = window.setInterval(load, refreshIntervalMs)
     return () => {
       window.clearTimeout(initial)
       window.clearInterval(timer)
     }
-  }, [load, paused])
+  }, [load, paused, refreshIntervalMs])
 
   useEffect(() => {
     if (!notice || noticeHovered) return undefined
@@ -2077,7 +2017,7 @@ function App() {
         </button>
         <span className="mobile-appbar-actions">
           {!desktopLayout && <ThemeToggle />}
-          <span className="mobile-appbar-avatar" role="img" aria-label="Profile"><ProfileIcon /></span>
+          <ProfileMenu accounts={accounts} refreshIntervalMs={refreshIntervalMs} onRefreshIntervalChange={handleRefreshIntervalChange} />
         </span>
       </header>
 

@@ -474,6 +474,13 @@ button.danger:hover:not(:disabled) {
   gap: 14px;
 }
 
+/* panels rely on child margins for vertical rhythm (panel-header has
+   margin-bottom); without this the stats grid touches whatever follows it —
+   empty states, tables — and the fused borders read as overlapping cards */
+.panel .stats-grid:not(:last-child) {
+  margin-bottom: 14px;
+}
+
 .stat-card,
 .panel {
   border: 1px solid var(--border);

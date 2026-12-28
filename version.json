@@ -1,16 +1,24 @@
 {
-  "version": "0.0.30",
+  "version": "0.0.31",
   "increment": "0.0.1",
-  "buildCount": 30,
-  "updatedAt": "2026-12-28T13:44:57.231Z",
+  "buildCount": 31,
+  "updatedAt": "2026-12-28T13:57:57.070Z",
   "history": [
     {
-      "version": "0.0.30",
+      "version": "0.0.31",
       "commit": null,
-      "date": "2026-12-28T13:44:57.231Z",
+      "date": "2026-12-28T13:57:57.070Z",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.30",
+      "commit": "5233f7b",
+      "date": "2026-12-28T15:47:24+02:00",
       "author": "Munyah17",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Refine tester report risk warning accessibility"
     },
     {
       "version": "0.0.29",

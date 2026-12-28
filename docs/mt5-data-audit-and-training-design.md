@@ -105,7 +105,7 @@ until real deals exist on the target account; the audit script reports it from d
 | Stage | Design | State in the repo |
 |---|---|---|
 | Audit | `MoneyMoreDataAudit.mq5` + `tools/run_mt5_data_audit.py`, rerun per broker | Done |
-| Extraction | MQL5 export scripts write bars and ticks to `MQL5\Files`; Python ingests them. This keeps one path that works without the `MetaTrader5` Python package (not installed here, Python 3.15.2) | Bars: `MoneyMoreExportBars.mq5`, `mt5_bars.py`. Ticks: not built |
+| Extraction | MQL5 export scripts write bars and ticks to `MQL5\Files`; Python ingests them. A user-local Python 3.13 install now also has the `MetaTrader5` package, so recent closed bars can be imported directly with `py -3.13 tools/import_mt5_live_bars.py` while the terminal is open | Bars: `MoneyMoreExportBars.mq5`, `mt5_bars.py`, `tools/import_mt5_live_bars.py`. Ticks: not built |
 | Features | Closed-bar features only, with session and time features in server time | `training_pipeline.py` |
 | Labels | Cost-aware triple barrier. With ticks: walk the tick path, long exits on bid and short exits on ask, spread taken from the ticks. With M1 bars only: when stop and target fall in the same bar, count the stop first | Bar-based labels in `scalp_training.py`. Tick-path labels not built |
 | Validation | Walk-forward in time order, purge gap of at least the maximum trade lifetime, embargo after each test block, threshold and calibration fitted on training data only | `scalp_training.py` |

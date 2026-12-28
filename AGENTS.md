@@ -42,6 +42,7 @@ Supported execution timeframes are native MT5 periods from M1 through MN1 (inclu
 - Terminal: `C:\Program Files\MetaTrader 5\terminal64.exe`
 - Active terminal MQL5 root: `C:\Program Files\MetaTrader 5\MQL5`
 - Standard library include root: `C:\Program Files\MetaTrader 5\MQL5\Include`
+- Python terminal connector: user-local Python 3.13 at `C:\Users\3D\AppData\Local\Programs\Python\Python313\python.exe` with `MetaTrader5` installed. The default `python` is 3.15.2 and cannot load that package, so direct terminal API scripts must run with `py -3.13`.
 
 This installation was verified to use the `C:\Program Files\MetaTrader 5` data layout. A roaming terminal ID exists at `C:\Users\3D\AppData\Roaming\MetaQuotes\Terminal\D0E8209F77C8CF37AD8BF550E51FF075`, but it is not the active MQL5 data root on this machine. Do not compile into or copy artifacts to the roaming path unless MetaTrader is reinstalled/reconfigured and the active layout is verified again.
 

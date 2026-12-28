@@ -259,6 +259,52 @@ def tool_set_global_kill_switch(arguments: dict) -> dict:
     return {"global_kill_switch": enabled, "bots_affected": affected}
 
 
+def tool_get_autonomous_status() -> dict:
+    from ..routers.autonomy import autonomous_state
+    state = autonomous_state()
+    return {
+        "configured_enabled": state["configured_enabled"],
+        "active": state["active"],
+        "execution_state": state["execution_state"],
+        "message": state["message"],
+        "bot": {"id": state["bot"]["id"], "name": state["bot"]["name"], "status": state["bot"].get("status")} if state.get("bot") else None,
+        "account": state.get("account"),
+        "global_kill_switch": state["global_kill_switch"],
+        "ea_connected": state["ea_connected"],
+        "validation": state.get("validation"),
+    }
+
+
+def tool_start_autonomous_trading(arguments: dict) -> dict:
+    from ..routers.autonomy import AutonomousStartIn, start_autonomy
+    payload = AutonomousStartIn(
+        bot_id=arguments.get("bot_id"),
+        clear_kill_switch=bool(arguments.get("clear_kill_switch", False)),
+        reason=str(arguments.get("reason") or "chat assistant confirmed autonomous start")[:300],
+    )
+    result = start_autonomy(payload)
+    return {
+        "started": result.get("started", False),
+        "execution_state": result["execution_state"],
+        "message": result["message"],
+        "bot_id": result.get("bot_id"),
+    }
+
+
+def tool_pause_autonomous_trading(arguments: dict) -> dict:
+    from ..routers.autonomy import AutonomousPauseIn, pause_autonomy
+    payload = AutonomousPauseIn(
+        bot_id=arguments.get("bot_id"),
+        reason=str(arguments.get("reason") or "chat assistant confirmed autonomous pause")[:300],
+    )
+    result = pause_autonomy(payload)
+    return {
+        "paused": result.get("paused", False),
+        "execution_state": result["execution_state"],
+        "message": result["message"],
+    }
+
+
 BUILTIN_TOOLS = {
     "get_dashboard_status": {
         "description": "Get an overview of the whole system: kill switch state, configured accounts, bots with runtime status, and the latest EA bridge heartbeat (equity, positions).",
@@ -352,6 +398,37 @@ BUILTIN_TOOLS = {
         },
         "write": True,
         "handler": tool_set_global_kill_switch,
+    },
+    "get_autonomous_status": {
+        "description": "Get the autonomous trading system state: whether it is configured on, actively running, which bot and account it drives, EA connectivity, and validation eligibility.",
+        "parameters": {"type": "object", "properties": {}},
+        "write": False,
+        "handler": lambda args: tool_get_autonomous_status(),
+    },
+    "start_autonomous_trading": {
+        "description": "Switch the autonomous trading system ON. Once approved, the deterministic execution engine opens, manages, and closes trades on its own inside hard risk limits — no per-trade approval needed afterwards. This is the correct way to satisfy requests for hands-off or minimal-intervention trading. Requires one user confirmation to start. Blocked while the global kill switch is engaged unless clear_kill_switch is explicitly set.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "bot_id": {"type": "integer", "description": "Optional bot id from list_bots; defaults to the configured autonomous bot"},
+                "clear_kill_switch": {"type": "boolean", "description": "Set true only if the user explicitly asked to start even though the global kill switch is engaged"},
+                "reason": {"type": "string", "description": "Short audit-trail reason"},
+            },
+        },
+        "write": True,
+        "handler": tool_start_autonomous_trading,
+    },
+    "pause_autonomous_trading": {
+        "description": "Pause the autonomous trading system: new entries are blocked while protective management of existing positions continues. Requires user confirmation.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "bot_id": {"type": "integer", "description": "Optional bot id; defaults to the configured autonomous bot"},
+                "reason": {"type": "string", "description": "Short audit-trail reason"},
+            },
+        },
+        "write": True,
+        "handler": tool_pause_autonomous_trading,
     },
 }
 

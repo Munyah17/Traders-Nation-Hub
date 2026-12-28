@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <title>Money More</title>
+  <rect width="64" height="64" rx="14" fill="#0c1014"/>
+  <rect x="7" y="7" width="50" height="50" rx="11" fill="#35c38f"/>
+  <path d="M20 15v7M20 43v6M32 13v6M32 45v6M44 17v7M44 42v5" stroke="#06110d" stroke-width="3" stroke-linecap="round"/>
+  <rect x="16.5" y="22" width="7" height="21" rx="1.9" fill="#06110d"/>
+  <rect x="28.5" y="19" width="7" height="26" rx="1.9" fill="#06110d"/>
+  <rect x="40.5" y="24" width="7" height="18" rx="1.9" fill="#06110d"/>
+</svg>

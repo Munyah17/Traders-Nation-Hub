@@ -1,0 +1,20 @@
+{
+  "name": "Money More Console",
+  "short_name": "Money More",
+  "description": "MetaTrader 5 operations and risk-control console.",
+  "icons": [
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ],
+  "theme_color": "#0c1014",
+  "background_color": "#0c1014",
+  "display": "standalone"
+}

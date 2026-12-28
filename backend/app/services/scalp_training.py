@@ -128,7 +128,7 @@ def triple_barrier_outcomes(
     round_trip_cost = cost.round_trip_cost_price()
 
     records = []
-    last_start = n - 2  # need at least one forward bar
+    last_start = n - barriers.max_bars - 1  # need the full outcome horizon after the entry bar
     for i in range(last_start + 1):
         entry = close[i]
         if not np.isfinite(entry) or entry <= 0:
@@ -360,6 +360,184 @@ def simulate_fold_trades(
     return selected
 
 
+def combine_directional_trades(trade_frames: list[pd.DataFrame]) -> pd.DataFrame:
+    """Combine long/short trade selections, keeping only the stronger side per bar."""
+    frames = [frame for frame in trade_frames if frame is not None and len(frame)]
+    if not frames:
+        return pd.DataFrame()
+    combined = pd.concat(frames).sort_index()
+    combined = combined.sort_values("probability", ascending=False)
+    return combined[~combined.index.duplicated(keep="first")].sort_index()
+
+
+def reprice_trades_for_cost(trades: pd.DataFrame, *, base_cost: ScalpCostModel, stressed_cost: ScalpCostModel, stop_distance: float) -> pd.DataFrame:
+    """Re-net fixed round-trip trades under a different cost assumption."""
+    adjusted = trades.copy()
+    if len(adjusted):
+        extra_cost_price = stressed_cost.round_trip_cost_price() - base_cost.round_trip_cost_price()
+        adjusted["net_price"] = adjusted["net_price"] - extra_cost_price
+        adjusted["net_r"] = adjusted["net_price"] / stop_distance
+    return adjusted
+
+
+def slippage_stress_reports(
+    trades: pd.DataFrame,
+    *,
+    cost: ScalpCostModel,
+    stop_distance: float,
+    risk_per_trade_currency: float,
+    label_prefix: str,
+) -> dict:
+    reports = {}
+    for multiplier in (1.5, 2.0):
+        stressed_cost = cost.stressed(multiplier)
+        stressed = reprice_trades_for_cost(trades, base_cost=cost, stressed_cost=stressed_cost, stop_distance=stop_distance)
+        stressed_cost_currency = cost_currency_per_trade(stressed_cost, stop_distance, risk_per_trade_currency)
+        reports[f"{multiplier}x"] = performance_report(
+            stressed,
+            risk_per_trade_currency=risk_per_trade_currency,
+            cost_per_trade_currency=stressed_cost_currency,
+            label=f"{label_prefix}, {multiplier}x slippage",
+        )
+    return reports
+
+
+def spread_stress_reports(
+    trades: pd.DataFrame,
+    *,
+    cost: ScalpCostModel,
+    stress_spread: float | None,
+    stop_distance: float,
+    risk_per_trade_currency: float,
+    label_prefix: str,
+) -> dict:
+    """Re-net trades at an audit-observed high spread, alone and with 2x slippage."""
+    if stress_spread is None or stress_spread <= cost.spread:
+        return {}
+    reports = {}
+    for multiplier in (1.0, 2.0):
+        stressed_cost = replace(
+            cost,
+            spread=float(stress_spread),
+            slippage_price=cost.slippage_price * multiplier,
+        )
+        stressed = reprice_trades_for_cost(trades, base_cost=cost, stressed_cost=stressed_cost, stop_distance=stop_distance)
+        stressed_cost_currency = cost_currency_per_trade(stressed_cost, stop_distance, risk_per_trade_currency)
+        suffix = "spread stress" if multiplier == 1.0 else "spread stress + 2x slippage"
+        key = f"spread_{stress_spread:.2f}" if multiplier == 1.0 else f"spread_{stress_spread:.2f}_slippage_2x"
+        reports[key] = performance_report(
+            stressed,
+            risk_per_trade_currency=risk_per_trade_currency,
+            cost_per_trade_currency=stressed_cost_currency,
+            label=f"{label_prefix}, {suffix}",
+        )
+    return reports
+
+
+def evaluate_scalp_models(
+    models: dict,
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    barriers: BarrierSpec,
+    cost: ScalpCostModel,
+    thresholds: dict,
+    start_index: int,
+    end_index: int | None = None,
+    risk_per_trade_currency: float = 1.0,
+    stress_spread: float | None = None,
+) -> dict:
+    """Evaluate frozen long/short scalp models on a later, untouched index range.
+
+    The models, calibrators and abstention thresholds must have been fitted using only
+    data before start_index. Outcome windows are computed on the full frame so early
+    holdout entries can use their full forward horizon, but no rows inside the holdout
+    are used to fit anything here.
+    """
+    barriers.validate()
+    frame = frame.sort_values("timestamp").reset_index(drop=True) if "timestamp" in frame else frame.reset_index(drop=True)
+    n = len(frame)
+    start = max(0, min(int(start_index), n))
+    end = n if end_index is None else max(start, min(int(end_index), n))
+    outcomes = {
+        "long": triple_barrier_outcomes(frame, 1, barriers, cost).set_index("bar_index"),
+        "short": triple_barrier_outcomes(frame, -1, barriers, cost).set_index("bar_index"),
+    }
+    valid = np.zeros(n, dtype=bool)
+    valid[outcomes["long"].index.to_numpy()] = True
+    positions = np.arange(start, end)
+    positions = positions[valid[positions]] if len(positions) else positions
+    X = frame[feature_columns]
+    trade_frames = []
+    side_details = {}
+    for side in ("long", "short"):
+        entry = (models or {}).get(side) or {}
+        model = entry.get("model")
+        outcome_frame = outcomes[side]
+        if model is None or len(positions) == 0:
+            side_details[side] = {"test_trades": 0, "coverage_rows": int(len(positions)), "abstention_threshold": thresholds.get(side)}
+            continue
+        side_positions = positions[np.isin(positions, outcome_frame.index.to_numpy())]
+        raw = model.predict_proba(X.iloc[side_positions])[:, 1] if len(side_positions) else np.array([])
+        calibrator = entry.get("calibrator")
+        probabilities = calibrator.predict(raw) if calibrator is not None and len(raw) else raw
+        trades = simulate_fold_trades(probabilities, outcome_frame.loc[side_positions].copy(), thresholds.get(side))
+        if len(trades):
+            trades = trades.copy()
+            trades["side"] = side
+            trade_frames.append(trades)
+        side_details[side] = {
+            "test_trades": int(len(trades)),
+            "coverage_rows": int(len(side_positions)),
+            "test_coverage": float(len(trades) / len(side_positions)) if len(side_positions) else 0.0,
+            "abstention_threshold": thresholds.get(side),
+        }
+    combined = combine_directional_trades(trade_frames)
+    cost_r = cost.round_trip_cost_price() / barriers.stop_distance
+    cost_currency = cost_r * risk_per_trade_currency
+    base_report = performance_report(
+        combined,
+        risk_per_trade_currency=risk_per_trade_currency,
+        cost_per_trade_currency=cost_currency,
+        label="holdout, 1.0x slippage",
+    )
+    stress = slippage_stress_reports(
+        combined,
+        cost=cost,
+        stop_distance=barriers.stop_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="holdout",
+    )
+    stress.update(spread_stress_reports(
+        combined,
+        cost=cost,
+        stress_spread=stress_spread,
+        stop_distance=barriers.stop_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="holdout",
+    ))
+    fragile = bool(
+        base_report.get("profit_factor")
+        and stress["2.0x"].get("expectancy_r") is not None
+        and len(combined) > 0
+        and stress["2.0x"]["expectancy_r"] <= 0
+    )
+    return {
+        "window": {
+            "start_index": int(start),
+            "end_index": int(end),
+            "rows": int(end - start),
+            "valid_outcome_rows": int(len(positions)),
+            "start_timestamp": frame["timestamp"].iloc[start].isoformat() if "timestamp" in frame and start < end else None,
+            "end_timestamp": frame["timestamp"].iloc[end - 1].isoformat() if "timestamp" in frame and start < end else None,
+        },
+        "sides": side_details,
+        "out_of_sample": base_report,
+        "stress": stress,
+        "fragile_edge": fragile,
+    }
+
+
 def cost_currency_per_trade(cost: ScalpCostModel, risk_price_distance: float, risk_per_trade_currency: float) -> float:
     """Cost of one round trip in account currency when the position is sized so the
     stop distance equals risk_per_trade_currency. Cost scales exactly like risk with
@@ -424,6 +602,7 @@ def train_scalp_model(
     min_train: int = 1500,
     test_size: int = 500,
     min_trades_for_threshold: int = 30,
+    stress_spread: float | None = None,
 ) -> dict:
     """Run the full cost-aware scalp training protocol and return the report.
 
@@ -500,16 +679,10 @@ def train_scalp_model(
             }
         folds.append(fold_result)
 
-    if all_test_trades:
-        combined = pd.concat(all_test_trades).sort_index()
-        #--- when both directions clear their abstention bar on the same bar, keep the
-        #--- stronger calibrated probability; trading both sides simultaneously is a
-        #--- guaranteed double cost with zero net edge
-        if len(combined):
-            combined = combined.sort_values("probability", ascending=False)
-            combined = combined[~combined.index.duplicated(keep="first")].sort_index()
-    else:
-        combined = outcomes_long.iloc[0:0].copy()
+    #--- when both directions clear their abstention bar on the same bar, keep the
+    #--- stronger calibrated probability; trading both sides simultaneously is a
+    #--- guaranteed double cost with zero net edge
+    combined = combine_directional_trades(all_test_trades) if all_test_trades else outcomes_long.iloc[0:0].copy()
 
     base_report = performance_report(
         combined,
@@ -518,26 +691,23 @@ def train_scalp_model(
         label="out-of-sample, 1.0x slippage",
     )
 
-    # execution stress tests: re-net every trade at higher slippage
-    stress = {}
-    for multiplier in (1.5, 2.0):
-        stressed_cost = cost.stressed(multiplier)
-        extra_cost_price = stressed_cost.round_trip_cost_price() - cost.round_trip_cost_price()
-        if len(combined):
-            stressed = combined.copy()
-            stressed["net_price"] = stressed["net_price"] - extra_cost_price
-            stressed["net_r"] = stressed["net_price"] / barriers.stop_distance
-        else:
-            stressed = combined
-        stressed_cost_currency = cost_currency_per_trade(
-            stressed_cost, barriers.stop_distance, risk_per_trade_currency
-        )
-        stress[f"{multiplier}x"] = performance_report(
-            stressed,
-            risk_per_trade_currency=risk_per_trade_currency,
-            cost_per_trade_currency=stressed_cost_currency,
-            label=f"out-of-sample, {multiplier}x slippage",
-        )
+    # execution stress tests: re-net every trade at higher slippage and, when supplied,
+    # at the broker audit's high-spread percentile
+    stress = slippage_stress_reports(
+        combined,
+        cost=cost,
+        stop_distance=barriers.stop_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="out-of-sample",
+    )
+    stress.update(spread_stress_reports(
+        combined,
+        cost=cost,
+        stress_spread=stress_spread,
+        stop_distance=barriers.stop_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="out-of-sample",
+    ))
 
     fragile = bool(
         base_report.get("profit_factor")
@@ -552,7 +722,7 @@ def train_scalp_model(
             "validation": f"expanding walk-forward, purge={barriers.max_bars} bars (>= max trade lifetime), {len(folds)} folds",
             "calibration": "isotonic on time-held-out tail of each training window; test data never touched",
             "abstention": f"threshold per fold maximizes training expectancy, min {min_trades_for_threshold} trades, then frozen for OOS",
-            "stress_tests": "every OOS trade re-netted at 1.5x and 2x slippage",
+            "stress_tests": "every OOS trade re-netted at 1.5x/2x slippage and optional audit high-spread scenarios",
         },
         "barriers": {
             "stop_distance": barriers.stop_distance,
@@ -565,6 +735,7 @@ def train_scalp_model(
             "commission_per_lot": cost.commission_per_lot,
             "round_trip_cost_price": cost.round_trip_cost_price(),
             "cost_in_r": cost_r,
+            "stress_spread": stress_spread,
         },
         "folds": folds,
         "out_of_sample": base_report,

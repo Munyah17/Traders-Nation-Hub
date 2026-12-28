@@ -14,7 +14,7 @@ from ..db import execute, row, rows
 from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage
 from ..services.mt5_bars import import_mt5_bars
 from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
-from ..services.scalp_training import BarrierSpec, ScalpCostModel, fit_final_scalp_models, train_scalp_model
+from ..services.scalp_training import BarrierSpec, ScalpCostModel, evaluate_scalp_models, fit_final_scalp_models, train_scalp_model
 from ..services.scalp_shadow import latest_shadow_predictions, refresh_scalp_shadow
 
 router = APIRouter(prefix="/api/training", tags=["training"])
@@ -58,6 +58,7 @@ class ScalpTrainRequest(BaseModel):
     target_atr_mult: float = Field(default=0.8, gt=0.05, le=5.0)
     max_bars: int = Field(default=12, ge=1, le=200)
     spread: float = Field(default=0.30, ge=0.0)
+    spread_stress: float = Field(default=0.0, ge=0.0)
     slippage_price: float = Field(default=0.05, ge=0.0)
     commission_per_lot: float = Field(default=7.0, ge=0.0)
     contract_size: float = Field(default=100.0, gt=0)
@@ -68,6 +69,7 @@ class ScalpTrainRequest(BaseModel):
     n_splits: int = Field(default=5, ge=2, le=10)
     min_train: int = Field(default=1500, ge=300)
     test_size: int = Field(default=500, ge=100)
+    holdout_bars: int = Field(default=0, ge=0, le=50000)
 
 
 class PredictRequest(BaseModel):
@@ -282,7 +284,7 @@ def scalp_validation_edge(result: dict) -> bool:
     oos = result.get("out_of_sample") or {}
     stress2 = (result.get("stress") or {}).get("2.0x") or {}
     profit_factor = oos.get("profit_factor") or 0.0
-    return bool(
+    walk_forward_pass = bool(
         not result.get("fragile_edge")
         and len(result.get("folds") or []) >= 3
         and (oos.get("trades") or 0) >= 50
@@ -290,6 +292,19 @@ def scalp_validation_edge(result: dict) -> bool:
         and (oos.get("expectancy_r") or 0.0) > 0
         and (stress2.get("expectancy_r") or 0.0) > 0
     )
+    holdout = result.get("holdout")
+    if not holdout:
+        return walk_forward_pass
+    holdout_oos = holdout.get("out_of_sample") or {}
+    holdout_stress2 = (holdout.get("stress") or {}).get("2.0x") or {}
+    holdout_pass = bool(
+        not holdout.get("fragile_edge")
+        and (holdout_oos.get("trades") or 0) >= 30
+        and (holdout_oos.get("profit_factor") or 0.0) >= 1.10
+        and (holdout_oos.get("expectancy_r") or 0.0) > 0
+        and (holdout_stress2.get("expectancy_r") or 0.0) > 0
+    )
+    return walk_forward_pass and holdout_pass
 
 
 def write_scalp_shadow_artifact(
@@ -323,6 +338,7 @@ def write_scalp_shadow_artifact(
         "barriers": {"stop_distance": barriers.stop_distance, "target_distance": barriers.target_distance, "max_bars": barriers.max_bars},
         "cost_model": {
             "spread": cost.spread,
+            "spread_stress": payload.spread_stress or None,
             "slippage_price_per_side": cost.slippage_price,
             "commission_per_lot": cost.commission_per_lot,
             "contract_size": cost.contract_size,
@@ -333,6 +349,7 @@ def write_scalp_shadow_artifact(
         "consensus_abstention_thresholds": consensus,
         "out_of_sample": result.get("out_of_sample") or {},
         "stress_2x": (result.get("stress") or {}).get("2.0x") or {},
+        "holdout": result.get("holdout") or {},
         "folds": len(result.get("folds") or []),
         "created_at": created.isoformat().replace("+00:00", "Z"),
         "training_rows": len(frame),
@@ -379,15 +396,36 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             contract_size=payload.contract_size,
             quote_to_account_rate=payload.quote_to_account_rate,
         )
+        holdout_bars = int(payload.holdout_bars or 0)
+        validation_frame = frame.iloc[:-holdout_bars].copy() if holdout_bars else frame
+        minimum_rows = payload.min_train + payload.max_bars + payload.test_size
+        if len(validation_frame) < minimum_rows:
+            raise RuntimeError(
+                f"insufficient rows after reserving holdout: {len(validation_frame)} usable, need at least {minimum_rows}"
+            )
         result = train_scalp_model(
-            frame, feature_columns,
+            validation_frame, feature_columns,
             barriers=barriers, cost=cost,
             risk_per_trade_currency=payload.risk_per_trade_currency,
             n_splits=payload.n_splits,
             min_train=payload.min_train,
             test_size=payload.test_size,
+            stress_spread=payload.spread_stress or None,
         )
         result["atr_reference"] = atr_reference
+        if holdout_bars:
+            frozen_models = fit_final_scalp_models(validation_frame, feature_columns, barriers=barriers, cost=cost)
+            result["holdout"] = evaluate_scalp_models(
+                frozen_models,
+                frame,
+                feature_columns,
+                barriers=barriers,
+                cost=cost,
+                thresholds=consensus_scalp_thresholds(result),
+                start_index=len(validation_frame),
+                risk_per_trade_currency=payload.risk_per_trade_currency,
+                stress_spread=payload.spread_stress or None,
+            )
         model_path = ""
         artifact_error = ""
         try:

@@ -111,6 +111,15 @@ Backtest rules:
 - Report every result with symbol, broker/data source, date window, model, costs, and whether it was in-sample or out-of-sample.
 - Treat optimization peaks as fitted results. Validate on untouched hold-out dates and preferably a second broker/data source before drawing conclusions.
 
+## AI chat assistant
+
+The dashboard has a chat page (nav id `chat`) backed by `backend/app/routers/chat.py`, `services/chat_agent.py`, and `services/chat_tools.py`. Key invariants:
+
+- The chat reuses the AI Governor provider configuration (`ai_providers.resolve_provider_config`); there is no separate chat model setting.
+- Write tools (bot control, kill switch, every `mt5_trade_*` order tool) must never execute inside the agent loop. They become rows in `chat_actions` and run only after the user approves the exact operation in the UI (`/api/chat/actions/{id}/resolve`). Keep this confirmation gate for any future mutating tool: mark it `"write": True` in `BUILTIN_TOOLS` or add it to `MCP_WRITE_TOOLS`.
+- Terminal order/position access passes through the MetaTrader 5 terminal MCP server (default port 22346) using the account's saved MCP key; schemas are discovered live via `tools/list` because they vary by terminal build.
+- When the user sends a new message while approvals are pending, pending actions are auto-rejected first so the provider tool-call protocol (every tool call has exactly one tool result) stays valid for both OpenAI-shaped and Anthropic-shaped APIs.
+
 ## MQL5 coding standards
 
 - Do **not** use `#property strict`; it is MQL4-only and has no useful effect in MQL5.

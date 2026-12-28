@@ -10,7 +10,7 @@ import argparse
 import sqlite3
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import MetaTrader5 as mt5
@@ -56,13 +56,52 @@ def infer_server_offset(symbol: str) -> int:
     return int(offset_hours * 3600)
 
 
-def import_series(conn: sqlite3.Connection, symbol: str, timeframe: str, bars: int, offset: int) -> dict:
+def parse_utc_date(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+
+
+def copy_rates_range_chunked(symbol: str, mt5_timeframe: int, start: datetime, end: datetime, chunk_days: int) -> list:
+    """Copy a long range in overlapping chunks because the terminal rejects very large ranges."""
+    rows_by_time = {}
+    cursor = start
+    overlap = timedelta(days=1)
+    chunk = timedelta(days=chunk_days)
+    while cursor < end:
+        chunk_end = min(cursor + chunk, end)
+        rates = mt5.copy_rates_range(symbol, mt5_timeframe, cursor, chunk_end)
+        if rates is None:
+            error = mt5.last_error()
+            if error and error[0] == -2 and chunk_end - cursor > timedelta(days=2):
+                # Let the caller see a precise failure instead of silently dropping data.
+                raise RuntimeError(f"copy_rates_range invalid params for {symbol} chunk {cursor.date()} -> {chunk_end.date()}")
+            raise RuntimeError(f"copy_rates_range failed for {symbol} chunk {cursor.date()} -> {chunk_end.date()}: {error}")
+        for rate in rates:
+            rows_by_time[int(rate["time"])] = rate
+        if chunk_end >= end:
+            break
+        cursor = chunk_end - overlap
+    return [rows_by_time[key] for key in sorted(rows_by_time)]
+
+
+def import_series(
+    conn: sqlite3.Connection,
+    symbol: str,
+    timeframe: str,
+    bars: int,
+    offset: int,
+    start_date: datetime | None = None,
+    end_date: datetime | None = None,
+    chunk_days: int = 60,
+) -> dict:
     mt5_timeframe, minutes = TIMEFRAMES[timeframe]
     if not mt5.symbol_select(symbol, True):
         raise RuntimeError(f"symbol_select failed for {symbol}")
-    rates = mt5.copy_rates_from_pos(symbol, mt5_timeframe, 0, bars + 2)
+    if start_date is not None:
+        rates = copy_rates_range_chunked(symbol, mt5_timeframe, start_date, end_date or datetime.now(timezone.utc), chunk_days)
+    else:
+        rates = mt5.copy_rates_from_pos(symbol, mt5_timeframe, 0, bars + 2)
     if rates is None or len(rates) == 0:
-        raise RuntimeError(f"copy_rates_from_pos returned no {symbol} {timeframe} bars: {mt5.last_error()}")
+        raise RuntimeError(f"copy_rates returned no {symbol} {timeframe} bars: {mt5.last_error()}")
 
     server_now = int(time.time() + offset)
     current_bar_start = server_now - (server_now % (minutes * 60))
@@ -118,6 +157,9 @@ def main() -> int:
     parser.add_argument("--db", default=str(DEFAULT_DB))
     parser.add_argument("--terminal", default=TERMINAL)
     parser.add_argument("--server-gmt-offset-hours", type=int, default=None, help="override auto-detected offset")
+    parser.add_argument("--start-date", default="", help="YYYY-MM-DD; use chunked range import instead of only recent bars")
+    parser.add_argument("--end-date", default="", help="YYYY-MM-DD; default is now")
+    parser.add_argument("--chunk-days", type=int, default=60, help="days per copy_rates_range request in range mode")
     args = parser.parse_args()
 
     if args.bars < 200 or args.bars > 100000:
@@ -135,12 +177,16 @@ def main() -> int:
         if account is None:
             sys.exit(f"FAIL: no MT5 account is logged in: {mt5.last_error()}")
         offset = args.server_gmt_offset_hours * 3600 if args.server_gmt_offset_hours is not None else infer_server_offset(symbols[0])
+        start_date = parse_utc_date(args.start_date) if args.start_date else None
+        end_date = parse_utc_date(args.end_date) if args.end_date else None
+        if args.chunk_days < 1 or args.chunk_days > 366:
+            sys.exit("FAIL: --chunk-days must be between 1 and 366")
         conn = sqlite3.connect(args.db)
         try:
             results = []
             for symbol in symbols:
                 for timeframe in timeframes:
-                    results.append(import_series(conn, symbol, timeframe, args.bars, offset))
+                    results.append(import_series(conn, symbol, timeframe, args.bars, offset, start_date, end_date, args.chunk_days))
             conn.commit()
         finally:
             conn.close()

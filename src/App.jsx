@@ -45,6 +45,7 @@ const navigation = [
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
+  { id: 'chat', label: 'AI Chat', hint: 'Assistant & actions' },
   { id: 'events', label: 'Event Trading', hint: 'Manual NFP approval' },
   { id: 'training', label: 'ML Training', hint: 'Data & validation' },
   { id: 'risk', label: 'Risk', hint: 'Limits & kill switch' },
@@ -83,6 +84,11 @@ const pageCopy = {
     eyebrow: 'Decision Support',
     title: 'AI Governor',
     description: 'Evaluate market context and apply bounded bias or risk adjustments to running bots.',
+  },
+  chat: {
+    eyebrow: 'Assistant',
+    title: 'AI Chat',
+    description: 'Chat with the configured AI model about anything — analyse markets, inspect positions, and approve or reject the actions it proposes.',
   },
   events: {
     eyebrow: 'High-Impact Events',
@@ -331,6 +337,323 @@ function EmptyState({ title, children }) {
   )
 }
 
+function chatInlineSegments(text) {
+  //--- minimal inline markdown: **bold** and `code`, returned as React-safe segments
+  const segments = []
+  const pattern = /(\*\*([^*]+)\*\*)|(`([^`]+)`)/g
+  let lastIndex = 0
+  let match
+  let key = 0
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) segments.push(text.slice(lastIndex, match.index))
+    if (match[2] !== undefined) segments.push(<strong key={key++}>{match[2]}</strong>)
+    else segments.push(<code key={key++}>{match[4]}</code>)
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < text.length) segments.push(text.slice(lastIndex))
+  return segments
+}
+
+function ChatMarkdown({ text }) {
+  const lines = String(text || '').split('\n')
+  const blocks = []
+  let listItems = []
+  let key = 0
+  const flushList = () => {
+    if (listItems.length) {
+      blocks.push(<ul key={key++}>{listItems}</ul>)
+      listItems = []
+    }
+  }
+  lines.forEach((line, index) => {
+    const trimmed = line.trim()
+    const bullet = /^[-*•]\s+/.test(trimmed) ? trimmed.replace(/^[-*•]\s+/, '') : null
+    const numbered = /^\d+[.)]\s+/.test(trimmed) ? trimmed.replace(/^\d+[.)]\s+/, '') : null
+    if (bullet !== null || numbered !== null) {
+      listItems.push(<li key={`${index}`}>{chatInlineSegments(bullet ?? numbered)}</li>)
+      return
+    }
+    flushList()
+    if (!trimmed) {
+      blocks.push(<div key={key++} className="chat-md-gap" />)
+      return
+    }
+    blocks.push(<p key={key++}>{chatInlineSegments(trimmed)}</p>)
+  })
+  flushList()
+  return <div className="chat-md">{blocks}</div>
+}
+
+function chatActionLabel(action) {
+  const args = action.arguments || {}
+  switch (action.tool_name) {
+    case 'start_bot': return `Start bot #${args.bot_id ?? '?'}`
+    case 'stop_bot': return `Stop bot #${args.bot_id ?? '?'}`
+    case 'halt_bot': return `Halt bot #${args.bot_id ?? '?'} (kill switch)`
+    case 'set_global_kill_switch': return args.enabled ? 'Engage the global kill switch' : 'Clear the global kill switch'
+    case 'mt5_trade_send_market_order': {
+      const side = args.side || args.type || args.direction || 'order'
+      const volume = args.volume ?? args.lots ?? ''
+      return `Send ${side} market order ${volume ? `${volume} ` : ''}${args.symbol || ''}`.trim()
+    }
+    case 'mt5_trade_close_single_position': return `Close position ticket ${args.ticket ?? args.position_ticket ?? '?'}`
+    case 'mt5_trade_close_by_position': return 'Close two opposite positions (close-by)'
+    case 'mt5_trade_modify_sl_tp': return `Modify stop loss / take profit on ${args.ticket ?? args.position_ticket ?? 'position'}`
+    case 'mt5_trade_delete_order': return `Delete pending order ${args.ticket ?? args.order_ticket ?? '?'}`
+    case 'mt5_trade_send_pending_order': return `Place pending order on ${args.symbol || 'symbol'}`
+    default:
+      return action.tool_name.replace(/^mt5_/, 'MT5: ').replace(/_/g, ' ')
+  }
+}
+
+function chatActionTone(action) {
+  if (action.status === 'executed') return 'good'
+  if (action.status === 'failed') return 'bad'
+  if (action.status === 'rejected') return 'muted'
+  return 'warn'
+}
+
+function chatActionStatusLabel(action) {
+  if (action.status === 'executed') return 'Executed'
+  if (action.status === 'failed') return 'Failed'
+  if (action.status === 'rejected') return 'Declined'
+  return 'Needs approval'
+}
+
+function ChatActionCard({ action, resolving, onResolve }) {
+  const [showDetails, setShowDetails] = useState(false)
+  const resultError = action.result && typeof action.result === 'object'
+    ? action.result.error || (action.result.result && action.result.result.error) || ''
+    : ''
+  return (
+    <article className={`chat-action-card ${action.status}`}>
+      <div className="chat-action-head">
+        <strong>{chatActionLabel(action)}</strong>
+        <Pill tone={chatActionTone(action)}>{chatActionStatusLabel(action)}</Pill>
+      </div>
+      <p className="chat-action-hint">
+        {action.status === 'pending'
+          ? 'Proposed by the assistant. It runs exactly as written, only if you approve it.'
+          : action.status === 'executed'
+            ? 'Approved and executed.'
+            : action.status === 'failed'
+              ? (resultError ? `Approved but refused: ${resultError}` : 'Approved but the operation failed.')
+              : 'You declined this action; it never ran.'}
+      </p>
+      {(action.status === 'pending' || showDetails) && (
+        <pre className="chat-action-args">{JSON.stringify(action.arguments, null, 1)}</pre>
+      )}
+      <div className="chat-action-controls">
+        {action.status === 'pending' ? (
+          <>
+            <button type="button" className="primary" disabled={resolving === action.id} onClick={() => onResolve(action, true)}>{resolving === action.id ? 'Working…' : 'Approve'}</button>
+            <button type="button" className="danger" disabled={resolving === action.id} onClick={() => onResolve(action, false)}>Decline</button>
+          </>
+        ) : (
+          !showDetails && <button type="button" className="link-button" onClick={() => setShowDetails(true)}>Show details</button>
+        )}
+      </div>
+    </article>
+  )
+}
+
+function reportFileUrl(reportId, name) {
+  return `${api.base}/api/backtests/report/file?path=${encodeURIComponent(reportId)}&name=${encodeURIComponent(name)}`
+}
+
+function reportMetricLabel(key) {
+  return key.replace(/_/g, ' ')
+}
+
+function ReportDetailTable({ entries, emptyLabel }) {
+  if (!entries.length) return <p className="muted-text">{emptyLabel}</p>
+  return (
+    <div className="table-wrap report-detail-table-wrap">
+      <table>
+        <tbody>
+          {entries.map(([key, value]) => (
+            <tr key={key}>
+              <th scope="row">{reportMetricLabel(key)}</th>
+              <td data-label={reportMetricLabel(key)} translate="no">{value || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ReportOrdersTable({ orders }) {
+  if (!orders.length) return <p className="muted-text">No order rows were parsed from this report.</p>
+  return (
+    <div className="table-wrap deals-scroll">
+      <table>
+        <thead>
+          <tr><th scope="col">Open Time</th><th scope="col">Order</th><th scope="col">Type</th><th scope="col">Volume</th><th scope="col">S/L</th><th scope="col">T/P</th><th scope="col">State</th><th scope="col">Comment</th></tr>
+        </thead>
+        <tbody>
+          {orders.map((order) => (
+            <tr key={order.order}>
+              <td data-label="Open Time"><small translate="no">{order.open_time}</small></td>
+              <td data-label="Order" translate="no">{order.order}</td>
+              <td data-label="Type">{order.type}</td>
+              <td data-label="Volume" translate="no">{order.volume}</td>
+              <td data-label="S/L" translate="no">{order.sl || ''}</td>
+              <td data-label="T/P" translate="no">{order.tp || ''}</td>
+              <td data-label="State">{order.state}</td>
+              <td data-label="Comment"><small translate="no">{order.comment}</small></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ReportDealsTable({ deals }) {
+  if (!deals.length) return <p className="muted-text">No deal rows were parsed from this report.</p>
+  return (
+    <div className="table-wrap deals-scroll">
+      <table>
+        <thead>
+          <tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Dir</th><th scope="col">Volume</th><th scope="col">Price</th><th scope="col">Commission</th><th scope="col">Swap</th><th scope="col">Profit</th><th scope="col">Balance</th><th scope="col">Comment</th></tr>
+        </thead>
+        <tbody>
+          {deals.map((deal) => (
+            <tr key={deal.deal}>
+              <td data-label="Time"><small translate="no">{deal.time}</small></td>
+              <td data-label="Type">{deal.type}</td>
+              <td data-label="Dir">{deal.direction || '—'}</td>
+              <td data-label="Volume" translate="no">{deal.volume || ''}</td>
+              <td data-label="Price" translate="no">{deal.price || ''}</td>
+              <td data-label="Commission" translate="no">{deal.commission ? deal.commission.toFixed(2) : ''}</td>
+              <td data-label="Swap" translate="no">{deal.swap ? deal.swap.toFixed(2) : ''}</td>
+              <td data-label="Profit"><strong className={deal.profit > 0 ? 'profit-positive' : deal.profit < 0 ? 'profit-negative' : undefined}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
+              <td data-label="Balance" translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
+              <td data-label="Comment"><small translate="no">{deal.comment}</small></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function LazyReportDisclosure({ title, count, defaultOpen = false, children }) {
+  const [open, setOpen] = useState(defaultOpen)
+  return (
+    <details open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>{title} ({count})</summary>
+      {open ? children : null}
+    </details>
+  )
+}
+
+function TesterReportDialog({ reportId, detail, error, dialogRef, onClose }) {
+  if (!reportId) return null
+  const closeDialog = () => dialogRef.current?.close()
+  const images = detail?.images || []
+  const logs = detail?.logs || []
+  const settingsEntries = Object.entries(detail?.settings || {})
+  const inputEntries = Object.entries(detail?.inputs || {})
+  const metricEntries = Object.entries(detail?.metrics || {})
+
+  return (
+    <dialog ref={dialogRef} className="report-dialog" closedby="any" aria-labelledby="tester-report-dialog-title" onClose={onClose}>
+      <div className="report-dialog-content">
+        <div className="report-dialog-header">
+          <div>
+            <span className="eyebrow">Strategy Tester Report</span>
+            <h1 id="tester-report-dialog-title" translate="no">{reportId}</h1>
+            <p>{detail ? `${detail.symbol || 'Unknown symbol'} ${detail.timeframe || ''} · ${detail.date_from} → ${detail.date_to} · ${detail.settings.expert || 'unknown expert'}` : 'Loading verified report detail…'}</p>
+          </div>
+          <button type="button" className="dialog-close" autoFocus aria-label="Close report details" onClick={closeDialog}>×</button>
+        </div>
+
+        {!detail && !error && <p className="muted-text">Loading report detail…</p>}
+        {error && <div className="error-banner dialog-error" role="alert"><strong>Report detail unavailable</strong><span>{error}</span></div>}
+
+        {detail && (
+          <>
+            <div className="report-dialog-summary">
+              <Pill tone={(detail.numeric.net_profit || 0) > 0 ? 'good' : (detail.numeric.net_profit || 0) < 0 ? 'bad' : 'muted'}>net {detail.metrics.net_profit || '—'}</Pill>
+              <Pill>{detail.metrics.total_trades || '0'} trades</Pill>
+              <Pill>{detail.metrics.total_deals || '0'} deals</Pill>
+              <Pill tone="muted">{detail.settings.currency || 'account currency unknown'}</Pill>
+            </div>
+
+            <dl className="kv report-kv">
+              <div><dt>Gross profit</dt><dd>{detail.metrics.gross_profit || '—'}</dd></div>
+              <div><dt>Gross loss</dt><dd>{detail.metrics.gross_loss || '—'}</dd></div>
+              <div><dt>Profit factor</dt><dd>{detail.metrics.profit_factor || '—'}</dd></div>
+              <div><dt>Expected payoff</dt><dd>{detail.metrics.expected_payoff || '—'}</dd></div>
+              <div><dt>Recovery factor</dt><dd>{detail.metrics.recovery_factor || '—'}</dd></div>
+              <div><dt>Sharpe ratio</dt><dd>{detail.metrics.sharpe_ratio || '—'}</dd></div>
+              <div><dt>Balance drawdown</dt><dd>{detail.metrics.dd_maximal || '—'}</dd></div>
+              <div><dt>Equity drawdown</dt><dd>{detail.metrics.equity_dd_maximal || '—'}</dd></div>
+              <div><dt>Profit trades</dt><dd>{detail.metrics.profit_trades || '—'}</dd></div>
+              <div><dt>Loss trades</dt><dd>{detail.metrics.loss_trades || '—'}</dd></div>
+              <div><dt>Largest win / loss</dt><dd>{detail.metrics.largest_profit_trade || '—'} / {detail.metrics.largest_loss_trade || '—'}</dd></div>
+              <div><dt>Average win / loss</dt><dd>{detail.metrics.avg_profit_trade || '—'} / {detail.metrics.avg_loss_trade || '—'}</dd></div>
+            </dl>
+
+            {images.length > 0 && (
+              <section className="report-section" aria-label="Report charts">
+                <h2>Charts</h2>
+                <div className="report-image-grid">
+                  {images.map((name) => (
+                    <figure key={name}>
+                      <img src={reportFileUrl(detail.id, name)} alt={`${name} chart for ${detail.id}`} loading="lazy" />
+                      <figcaption translate="no">{name}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <div className="report-detail-grid">
+              <section className="report-section" aria-label="Tester settings">
+                <h2>Settings</h2>
+                <ReportDetailTable entries={settingsEntries} emptyLabel="No settings were parsed from this report." />
+              </section>
+              <section className="report-section" aria-label="Expert advisor inputs">
+                <h2>EA Inputs</h2>
+                <ReportDetailTable entries={inputEntries} emptyLabel="No EA inputs were parsed from this report." />
+              </section>
+            </div>
+
+            <section className="report-section" aria-label="All parsed result metrics">
+              <h2>All Parsed Metrics</h2>
+              <ReportDetailTable entries={metricEntries} emptyLabel="No result metrics were parsed from this report." />
+            </section>
+
+            <section className="report-section" aria-label="Order history">
+              <LazyReportDisclosure title="Orders" count={detail.order_count ?? detail.orders?.length ?? 0} defaultOpen={(detail.orders || []).length <= 200}>
+                <ReportOrdersTable orders={detail.orders || []} />
+              </LazyReportDisclosure>
+            </section>
+
+            <section className="report-section" aria-label="Deal history">
+              <LazyReportDisclosure title="Deals" count={detail.deal_count ?? detail.deals?.length ?? 0} defaultOpen={(detail.deals || []).length <= 200}>
+                <ReportDealsTable deals={detail.deals || []} />
+              </LazyReportDisclosure>
+            </section>
+
+            {logs.length > 0 && (
+              <section className="report-section" aria-label="Report logs">
+                <h2>Logs</h2>
+                <div className="button-row report-log-links">
+                  {logs.map((name) => <a key={name} href={reportFileUrl(detail.id, name)} target="_blank" rel="noopener noreferrer" translate="no">{name}</a>)}
+                </div>
+              </section>
+            )}
+          </>
+        )}
+      </div>
+    </dialog>
+  )
+}
+
 function EquityChart({ series }) {
   const points = series
     .map((point, index) => ({
@@ -441,6 +764,12 @@ function NavIcon({ id }) {
         <path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z" />
       </>
     ),
+    chat: (
+      <>
+        <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 4V6z" />
+        <path d="M8 8h8M8 12h5" />
+      </>
+    ),
     training: (
       <>
         <path d="M4 18V6" />
@@ -532,6 +861,8 @@ function App() {
   const confirmDialogRef = useRef(null)
   const confirmCancelRef = useRef(null)
   const confirmationReturnFocusRef = useRef(null)
+  const reportDialogRef = useRef(null)
+  const reportRequestRef = useRef(0)
   const mainRef = useRef(null)
   const [tab, setTab] = useState(tabFromLocation)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -571,6 +902,7 @@ function App() {
   const [portfolioRisk, setPortfolioRisk] = useState(null)
   const [selectedReportId, setSelectedReportId] = useState('')
   const [reportDetail, setReportDetail] = useState(null)
+  const [reportDetailError, setReportDetailError] = useState('')
   const [trainingStatus, setTrainingStatus] = useState(null)
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
@@ -614,8 +946,19 @@ function App() {
     to: '2026.12.20',
     model: 1,
     deposit: 10000,
-    inputs: 'InpUseControlFile=false\nInpWriteStatusFile=false\nInpEnableTrading=true\nInpSymbols=XAUUSD',
+    inputs: 'InpUseControlFile=false\nInpWriteStatusFile=false\nInpEnableTrading=true',
   })
+  const [chatStatus, setChatStatus] = useState(null)
+  const [chatSessions, setChatSessions] = useState([])
+  const [chatActiveId, setChatActiveId] = useState(null)
+  const [chatMessages, setChatMessages] = useState([])
+  const [chatOrphanActions, setChatOrphanActions] = useState([])
+  const [chatInput, setChatInput] = useState('')
+  const [chatSending, setChatSending] = useState(false)
+  const [chatResolving, setChatResolving] = useState(null)
+  const [chatError, setChatError] = useState('')
+  const [chatAccountId, setChatAccountId] = useState('')
+  const chatThreadRef = useRef(null)
 
   const safe = useCallback(async (promise, fallback) => {
     try {
@@ -634,7 +977,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk, nextChatStatus] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -660,6 +1003,7 @@ function App() {
       safe(api.get('/api/trades/execution'), null),
       safe(api.get('/api/training/scalp-shadow'), null),
       safe(api.get('/api/risk/portfolio'), null),
+      safe(api.get('/api/chat/status'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
@@ -687,6 +1031,7 @@ function App() {
     setExecutionQuality(nextExecutionQuality)
     setScalpShadow(nextScalpShadow)
     setPortfolioRisk(nextPortfolioRisk)
+    setChatStatus(nextChatStatus)
     setEventForm((current) => {
       const next = { ...current }
       const validBot = (nextBots || []).some((bot) => String(bot.id) === String(next.bot_id))
@@ -717,6 +1062,18 @@ function App() {
     const timeout = window.setTimeout(() => setNotice(''), 5000)
     return () => window.clearTimeout(timeout)
   }, [notice, noticeHovered])
+
+  useEffect(() => {
+    if (tab !== 'chat') return undefined
+    loadChatSessions(true)
+    return undefined
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
+
+  useEffect(() => {
+    const thread = chatThreadRef.current
+    if (thread) thread.scrollTop = thread.scrollHeight
+  }, [chatMessages, chatOrphanActions, chatSending])
 
   useEffect(() => {
     document.body.classList.toggle('sidebar-open', sidebarOpen)
@@ -763,6 +1120,33 @@ function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [confirmation])
+
+  useEffect(() => {
+    if (!selectedReportId) return undefined
+    const dialog = reportDialogRef.current
+    if (!dialog) return undefined
+    if (!dialog.open) dialog.showModal()
+    if ('closedBy' in HTMLDialogElement.prototype) return undefined
+
+    let pressedOutside = false
+    const outsideDialog = (event) => {
+      const rect = dialog.getBoundingClientRect()
+      return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
+    }
+    const handlePointerDown = (event) => {
+      pressedOutside = outsideDialog(event)
+    }
+    const handlePointerUp = (event) => {
+      if (pressedOutside && outsideDialog(event)) dialog.close()
+      pressedOutside = false
+    }
+    dialog.addEventListener('pointerdown', handlePointerDown)
+    dialog.addEventListener('pointerup', handlePointerUp)
+    return () => {
+      dialog.removeEventListener('pointerdown', handlePointerDown)
+      dialog.removeEventListener('pointerup', handlePointerUp)
+    }
+  }, [selectedReportId])
 
   useEffect(() => {
     const desktopMedia = window.matchMedia('(min-width: 1181px)')
@@ -839,6 +1223,108 @@ function App() {
       return null
     } finally {
       setBusy('')
+    }
+  }
+
+  function applyChatPayload(payload) {
+    if (!payload) return
+    setChatMessages(payload.messages || [])
+    setChatOrphanActions(payload.orphan_actions || [])
+    if (payload.session) setChatActiveId(payload.session.id)
+  }
+
+  async function loadChatSessions(selectFirst = false) {
+    try {
+      const sessions = await api.get('/api/chat/sessions')
+      setChatSessions(sessions || [])
+      if (selectFirst && sessions?.length && !chatActiveId) {
+        await openChatSession(sessions[0].id)
+      } else if (chatActiveId) {
+        await openChatSession(chatActiveId)
+      }
+      return sessions
+    } catch {
+      return []
+    }
+  }
+
+  async function openChatSession(sessionId) {
+    try {
+      const payload = await api.get(`/api/chat/sessions/${sessionId}`)
+      applyChatPayload(payload)
+      setChatError('')
+    } catch (err) {
+      setChatError(err.message)
+    }
+  }
+
+  async function createChatSession() {
+    setChatError('')
+    try {
+      const payload = await api.post('/api/chat/sessions', {
+        title: 'New chat',
+        account_id: effectiveChatAccountId ? Number(effectiveChatAccountId) : null,
+      })
+      applyChatPayload(payload)
+      await loadChatSessions()
+    } catch (err) {
+      setChatError(err.message)
+    }
+  }
+
+  async function deleteChatSession(sessionId) {
+    try {
+      await api.delete(`/api/chat/sessions/${sessionId}`)
+      if (chatActiveId === sessionId) {
+        setChatActiveId(null)
+        setChatMessages([])
+        setChatOrphanActions([])
+      }
+      await loadChatSessions()
+    } catch (err) {
+      setChatError(err.message)
+    }
+  }
+
+  async function sendChatMessage() {
+    const content = chatInput.trim()
+    if (!content || chatSending) return
+    let sessionId = chatActiveId
+    setChatError('')
+    try {
+      if (!sessionId) {
+        const created = await api.post('/api/chat/sessions', {
+          title: 'New chat',
+          account_id: effectiveChatAccountId ? Number(effectiveChatAccountId) : null,
+        })
+        sessionId = created.session.id
+        applyChatPayload(created)
+      }
+      setChatSending(true)
+      setChatInput('')
+      setChatMessages((current) => [...current, { id: `pending-${Date.now()}`, role: 'user', content, actions: [] }])
+      const payload = await api.post(`/api/chat/sessions/${sessionId}/messages`, { content })
+      applyChatPayload(payload)
+      loadChatSessions()
+    } catch (err) {
+      setChatError(err.message)
+      if (sessionId) await openChatSession(sessionId)
+    } finally {
+      setChatSending(false)
+    }
+  }
+
+  async function resolveChatAction(action, approved) {
+    setChatResolving(action.id)
+    setChatError('')
+    try {
+      const payload = await api.post(`/api/chat/actions/${action.id}/resolve`, { approved })
+      applyChatPayload(payload)
+      load()
+    } catch (err) {
+      setChatError(err.message)
+    } finally {
+      setChatResolving(null)
     }
   }
 
@@ -1068,16 +1554,24 @@ function App() {
     if (result) setBrokerAudit(await safe(api.get('/api/broker-audit/latest'), brokerAudit))
   }
 
+  function closeTesterReport() {
+    reportRequestRef.current += 1
+    setSelectedReportId('')
+    setReportDetail(null)
+    setReportDetailError('')
+  }
+
   async function selectTesterReport(reportId) {
-    if (selectedReportId === reportId) {
-      setSelectedReportId('')
-      setReportDetail(null)
-      return
-    }
+    if (selectedReportId === reportId) return
+    const requestId = reportRequestRef.current + 1
+    reportRequestRef.current = requestId
     setSelectedReportId(reportId)
     setReportDetail(null)
+    setReportDetailError('')
     const detail = await safe(api.get(`/api/backtests/report?path=${encodeURIComponent(reportId)}`), null)
-    setReportDetail(detail)
+    if (reportRequestRef.current !== requestId) return
+    if (detail) setReportDetail(detail)
+    else setReportDetailError('The report file or parsed detail could not be loaded from tester_runs.')
   }
 
   async function runBacktest(event) {
@@ -1167,6 +1661,7 @@ function App() {
   }
 
   const runningBots = bots.filter((bot) => bot.status === 'running').length
+  const effectiveChatAccountId = chatAccountId || String(chatStatus?.mcp_accounts?.[0]?.id || '')
   const connectedAccounts = accounts.filter((account) => ['connected', 'mcp-connected'].includes(account.status)).length
   const currentPage = pageCopy[tab]
   const recentRiskEvents = events.filter((event) => ['critical', 'warning'].includes(event.severity)).slice(0, 5)
@@ -1231,6 +1726,61 @@ function App() {
   const gateStatuses = Array.isArray(eaStatus?.gate_status) ? eaStatus.gate_status : []
   const winningTradesLabel = `${winningTradeCount} winning closed ${winningTradeCount === 1 ? 'trade' : 'trades'}`
   const losingTradesLabel = `${losingTradeCount} losing closed ${losingTradeCount === 1 ? 'trade' : 'trades'}`
+  const testerReportTotals = testerReports.reduce((summary, report) => {
+    const netProfit = numericValue(report.net_profit)
+    if (netProfit !== null) {
+      summary.netProfit += netProfit
+      summary.positiveRuns += netProfit > 0 ? 1 : 0
+      summary.negativeRuns += netProfit < 0 ? 1 : 0
+      summary.flatRuns += netProfit === 0 ? 1 : 0
+    }
+    summary.grossProfit += numericValue(report.gross_profit) ?? 0
+    summary.grossLoss += numericValue(report.gross_loss) ?? 0
+    summary.totalTrades += numericValue(report.total_trades) ?? 0
+    summary.totalDeals += numericValue(report.total_deals) ?? 0
+    summary.profitTrades += numericValue(report.profit_trade_count) ?? 0
+    summary.lossTrades += numericValue(report.loss_trade_count) ?? 0
+    return summary
+  }, {
+    netProfit: 0,
+    grossProfit: 0,
+    grossLoss: 0,
+    totalTrades: 0,
+    totalDeals: 0,
+    profitTrades: 0,
+    lossTrades: 0,
+    positiveRuns: 0,
+    negativeRuns: 0,
+    flatRuns: 0,
+  })
+  const testerReportSymbolTotals = Object.values(testerReports.reduce((groups, report) => {
+    const symbol = report.symbol || 'Unknown'
+    const group = groups[symbol] || {
+      symbol,
+      runs: 0,
+      netProfit: 0,
+      grossProfit: 0,
+      grossLoss: 0,
+      totalTrades: 0,
+      lossTrades: 0,
+      worstNetProfit: 0,
+      largestLossTrade: 0,
+    }
+    const netProfit = numericValue(report.net_profit) ?? 0
+    group.runs += 1
+    group.netProfit += netProfit
+    group.grossProfit += numericValue(report.gross_profit) ?? 0
+    group.grossLoss += numericValue(report.gross_loss) ?? 0
+    group.totalTrades += numericValue(report.total_trades) ?? 0
+    group.lossTrades += numericValue(report.loss_trade_count) ?? 0
+    group.worstNetProfit = Math.min(group.worstNetProfit, netProfit)
+    group.largestLossTrade = Math.min(group.largestLossTrade, numericValue(report.largest_loss_trade) ?? 0)
+    groups[symbol] = group
+    return groups
+  }, {})).map((group) => ({
+    ...group,
+    avgLossPerLosingTrade: group.lossTrades ? group.grossLoss / group.lossTrades : null,
+  })).sort((a, b) => a.netProfit - b.netProfit)
   const eventGateReports = testerReports
     .filter((report) => report.id.startsWith('event_gate') || report.id.startsWith('event_nfp'))
     .sort((a, b) => a.id.localeCompare(b.id))
@@ -2502,7 +3052,7 @@ function App() {
                 <Field label="To YYYY.MM.DD"><input required name="backtest-to" autoComplete="off" inputMode="decimal" pattern="\d{4}\.\d{2}\.\d{2}" title="Use the YYYY.MM.DD format" value={backtestForm.to} onChange={(e) => setBacktestForm({ ...backtestForm, to: e.target.value })} /></Field>
               </div>
               <Field label="Deposit"><input name="backtest-deposit" type="number" min="100" inputMode="decimal" autoComplete="off" value={backtestForm.deposit} onChange={(e) => setBacktestForm({ ...backtestForm, deposit: e.target.value })} /></Field>
-              <Field label="EA Input Overrides, One per Line"><textarea name="ea-inputs" rows="6" autoComplete="off" spellCheck={false} value={backtestForm.inputs} onChange={(e) => setBacktestForm({ ...backtestForm, inputs: e.target.value })} /></Field>
+              <Field label="EA Input Overrides, One per Line" hint="InpSymbols is automatically set to the selected tester symbol; add it manually only for a deliberate multi-symbol test."><textarea name="ea-inputs" rows="6" autoComplete="off" spellCheck={false} value={backtestForm.inputs} onChange={(e) => setBacktestForm({ ...backtestForm, inputs: e.target.value })} /></Field>
               <button type="submit" className="primary" disabled={busy === 'run-backtest'}>{busy === 'run-backtest' ? 'Starting…' : 'Start Backtest Job'}</button>
               <p className="muted-text">Use model 1 only for quick smoke tests. Any performance verdict requires model 4, adequate history quality, realistic costs, and out-of-sample validation.</p>
             </form>
@@ -2516,6 +3066,40 @@ function App() {
               </div>
               <Pill>{testerReports.length}</Pill>
             </div>
+            <div className="stats-grid report-summary-grid" aria-label="Stored tester report totals">
+              <Card title="Total Net P&L" value={formatSignedAccountMoney(testerReportTotals.netProfit)} detail={`${testerReports.length} stored ${testerReports.length === 1 ? 'run' : 'runs'} · overlapping windows counted separately`} tone={signedTone(testerReportTotals.netProfit)} />
+              <Card title="Gross Profit" value={formatAccountMoney(testerReportTotals.grossProfit)} detail={`${testerReportTotals.profitTrades} parsed winning trades`} tone={testerReportTotals.grossProfit > 0 ? 'good' : 'neutral'} />
+              <Card title="Gross Loss" value={formatSignedAccountMoney(testerReportTotals.grossLoss)} detail={`${testerReportTotals.lossTrades} parsed losing trades`} tone={testerReportTotals.grossLoss < 0 ? 'bad' : 'neutral'} />
+              <Card title="Trades / Deals" value={`${formatNumber(testerReportTotals.totalTrades, 0)} / ${formatNumber(testerReportTotals.totalDeals, 0)}`} detail={`${testerReportTotals.positiveRuns} positive · ${testerReportTotals.negativeRuns} negative · ${testerReportTotals.flatRuns} flat runs`} tone={testerReportTotals.negativeRuns > testerReportTotals.positiveRuns ? 'warn' : 'neutral'} />
+            </div>
+            <p className="muted-text report-total-note">These totals are arithmetic sums across every stored report, not account P&L. Parameter sweeps and overlapping validation windows are counted as separate evidence and can double-count the same market period.</p>
+            {testerReportSymbolTotals.length > 0 && (
+              <div className="table-wrap report-symbol-summary">
+                <table>
+                  <caption>Per-symbol totals from the stored tester reports.</caption>
+                  <thead>
+                    <tr><th scope="col">Symbol</th><th scope="col">Runs</th><th scope="col">Net P&L</th><th scope="col">Trades</th><th scope="col">Avg Losing Trade</th><th scope="col">Largest Loss</th><th scope="col">Worst Run</th></tr>
+                  </thead>
+                  <tbody>
+                    {testerReportSymbolTotals.map((row) => (
+                      <tr key={row.symbol}>
+                        <td data-label="Symbol"><strong translate="no">{row.symbol}</strong></td>
+                        <td data-label="Runs">{row.runs}</td>
+                        <td data-label="Net P&L"><Pill tone={signedTone(row.netProfit)}>{formatSignedAccountMoney(row.netProfit)}</Pill></td>
+                        <td data-label="Trades">{formatNumber(row.totalTrades, 0)}</td>
+                        <td data-label="Avg Losing Trade">{formatSignedAccountMoney(row.avgLossPerLosingTrade)}</td>
+                        <td data-label="Largest Loss">{formatSignedAccountMoney(row.largestLossTrade)}</td>
+                        <td data-label="Worst Run">{formatSignedAccountMoney(row.worstNetProfit)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {testerReportSymbolTotals.length > 0 && <p className="muted-text report-total-note">Compare average and worst losing-trade size only when the deposit, risk inputs, tester model, costs, and date window are the same.</p>}
+            {testerReportSymbolTotals.length === 1 && testerReportSymbolTotals[0].symbol === 'XAUUSD' && (
+              <p className="muted-text report-total-note">Only XAUUSD reports are currently stored in tester_runs, so this page does not yet contain evidence for a fair symbol-versus-symbol comparison.</p>
+            )}
             <div className="table-wrap">
               <table>
                 <thead>
@@ -2524,7 +3108,7 @@ function App() {
                 <tbody>
                   {testerReports.map((report) => (
                     <tr key={report.id} className={`report-row${selectedReportId === report.id ? ' selected-report-row' : ''}`} onClick={() => selectTesterReport(report.id)}>
-                      <td data-label="Run" translate="no"><strong>{report.id}</strong></td>
+                      <td data-label="Run" translate="no"><button type="button" className="table-link-button" onClick={(event) => { event.stopPropagation(); selectTesterReport(report.id) }}>{report.id}</button></td>
                       <td data-label="Symbol">{report.symbol || '—'} {report.timeframe}</td>
                       <td data-label="Window"><small>{report.date_from} → {report.date_to}</small></td>
                       <td data-label="Net Profit"><Pill tone={report.net_profit > 0 ? 'good' : report.net_profit < 0 ? 'bad' : 'muted'}>{report.net_profit != null ? report.net_profit.toFixed(2) : '—'}</Pill></td>
@@ -2539,65 +3123,6 @@ function App() {
               </table>
             </div>
 
-            {selectedReportId && (
-              <div className="report-detail">
-                {!reportDetail && <p className="muted-text">Loading report detail…</p>}
-                {reportDetail && (
-                  <>
-                    <div className="panel-header">
-                      <div>
-                        <h3 translate="no">{reportDetail.id}</h3>
-                        <p>{reportDetail.symbol} {reportDetail.timeframe} · {reportDetail.date_from} → {reportDetail.date_to} · {reportDetail.settings.expert || 'unknown expert'}</p>
-                      </div>
-                      <Pill tone={(reportDetail.numeric.net_profit || 0) > 0 ? 'good' : 'bad'}>net {reportDetail.metrics.net_profit || '—'}</Pill>
-                    </div>
-                    <dl className="kv">
-                      <div><dt>Gross profit</dt><dd>{reportDetail.metrics.gross_profit || '—'}</dd></div>
-                      <div><dt>Gross loss</dt><dd>{reportDetail.metrics.gross_loss || '—'}</dd></div>
-                      <div><dt>Profit factor</dt><dd>{reportDetail.metrics.profit_factor || '—'}</dd></div>
-                      <div><dt>Expected payoff</dt><dd>{reportDetail.metrics.expected_payoff || '—'}</dd></div>
-                      <div><dt>Recovery factor</dt><dd>{reportDetail.metrics.recovery_factor || '—'}</dd></div>
-                      <div><dt>Sharpe ratio</dt><dd>{reportDetail.metrics.sharpe_ratio || '—'}</dd></div>
-                      <div><dt>Max drawdown</dt><dd>{reportDetail.metrics.dd_maximal || '—'}</dd></div>
-                      <div><dt>Relative drawdown</dt><dd>{reportDetail.metrics.dd_relative || '—'}</dd></div>
-                      <div><dt>Trades / deals</dt><dd>{reportDetail.metrics.total_trades || '0'} / {reportDetail.metrics.total_deals || '0'}</dd></div>
-                      <div><dt>Profit trades</dt><dd>{reportDetail.metrics.profit_trades || '—'}</dd></div>
-                      <div><dt>Loss trades</dt><dd>{reportDetail.metrics.loss_trades || '—'}</dd></div>
-                      <div><dt>Largest win / loss</dt><dd>{reportDetail.metrics.largest_profit_trade || '—'} / {reportDetail.metrics.largest_loss_trade || '—'}</dd></div>
-                    </dl>
-                    {reportDetail.images.some((name) => !name.includes('-holding') && !name.includes('-hst') && !name.includes('-mfemae')) && (
-                      <img
-                        className="balance-graph"
-                        src={`${api.base}/api/backtests/report/file?path=${encodeURIComponent(reportDetail.id)}&name=${encodeURIComponent(reportDetail.images.find((name) => !name.includes('-holding') && !name.includes('-hst') && !name.includes('-mfemae')))}`}
-                        alt={`Balance graph for ${reportDetail.id}`}
-                      />
-                    )}
-                    <h4>Deals ({reportDetail.deal_count})</h4>
-                    <div className="table-wrap deals-scroll">
-                      <table>
-                        <thead>
-                          <tr><th scope="col">Time</th><th scope="col">Type</th><th scope="col">Dir</th><th scope="col">Volume</th><th scope="col">Price</th><th scope="col">Profit</th><th scope="col">Balance</th><th scope="col">Comment</th></tr>
-                        </thead>
-                        <tbody>
-                          {reportDetail.deals.map((deal) => (
-                            <tr key={deal.deal}>
-                              <td data-label="Time"><small translate="no">{deal.time}</small></td>
-                              <td data-label="Type">{deal.type}</td>
-                              <td data-label="Dir">{deal.direction || '—'}</td>
-                              <td data-label="Volume">{deal.volume || ''}</td>
-                              <td data-label="Price" translate="no">{deal.price || ''}</td>
-                              <td data-label="Profit"><strong className={deal.profit > 0 ? 'profit-positive' : deal.profit < 0 ? 'profit-negative' : undefined}>{deal.profit !== 0 ? deal.profit.toFixed(2) : ''}</strong></td>
-                              <td data-label="Balance" translate="no">{deal.balance != null ? deal.balance.toFixed(2) : ''}</td>
-                              <td data-label="Comment"><small translate="no">{deal.comment}</small></td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
           </section>
           </>
         )}
@@ -2712,6 +3237,142 @@ function App() {
           </section>
         )}
 
+        {tab === 'chat' && (
+          <section className="chat-layout" aria-label="AI chat assistant">
+            <aside className="chat-sidebar">
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Assistant</h2>
+                    <p>Provider and terminal connection.</p>
+                  </div>
+                  <Pill tone={chatStatus?.provider_configured ? 'good' : 'warn'}>{chatStatus?.provider_configured ? 'Ready' : 'Setup needed'}</Pill>
+                </div>
+                <dl className="kv">
+                  <div><dt>Model</dt><dd translate="no">{chatStatus?.provider ? `${chatStatus.provider.provider}/${chatStatus.provider.model}` : 'Not configured'}</dd></div>
+                  <div><dt>Terminal tools</dt><dd>{chatStatus?.terminal?.available ? `${chatStatus.terminal.read_tools} read · ${chatStatus.terminal.order_tools} order` : 'Unavailable'}</dd></div>
+                </dl>
+                {!chatStatus?.provider_configured && (
+                  <div className="chat-setup-hint">
+                    <p>No AI provider is configured yet. The chat uses the same provider as the AI Governor.</p>
+                    <button type="button" className="primary" onClick={(event) => selectTab('ai', event)}>Configure Provider</button>
+                  </div>
+                )}
+                {chatStatus?.provider_configured && !chatStatus?.terminal?.available && (
+                  <p className="muted-text">
+                    Terminal order tools are not reachable. To enable live position data and confirmed trade actions,
+                    enable the MCP server in MetaTrader (Tools → Options → MCP) and save the API key on an account.
+                  </p>
+                )}
+                <Field label="Terminal account" hint="New chats target this account for positions and trade actions.">
+                  <select name="chat-account" autoComplete="off" value={effectiveChatAccountId} onChange={(e) => setChatAccountId(e.target.value)}>
+                    <option value="">First configured account</option>
+                    {accounts.map((account) => (
+                      <option key={account.id} value={account.id}>{account.label} ({account.environment})</option>
+                    ))}
+                  </select>
+                </Field>
+                <button type="button" className="primary" onClick={createChatSession}>New Chat</button>
+              </section>
+
+              <section className="panel">
+                <div className="panel-header">
+                  <div>
+                    <h2>Conversations</h2>
+                    <p>Recent chat sessions.</p>
+                  </div>
+                  <Pill>{chatSessions.length}</Pill>
+                </div>
+                <div className="chat-session-list">
+                  {chatSessions.map((session) => (
+                    <div key={session.id} className={`chat-session-item${chatActiveId === session.id ? ' active' : ''}`}>
+                      <button type="button" className="chat-session-open" onClick={() => openChatSession(session.id)}>
+                        <strong>{session.title}</strong>
+                        <small>{formatEventTime(session.updated_at)} · {session.message_count ?? 0} messages</small>
+                      </button>
+                      <button type="button" className="chat-session-delete" aria-label={`Delete chat ${session.title}`} onClick={() => deleteChatSession(session.id)}>×</button>
+                    </div>
+                  ))}
+                  {!chatSessions.length && <EmptyState title="No conversations">Start a new chat below — ask anything, or request analysis and trade actions.</EmptyState>}
+                </div>
+              </section>
+            </aside>
+
+            <section className="panel chat-panel">
+              <div className="panel-header">
+                <div>
+                  <h2>Chat</h2>
+                  <p>Nothing executes without your explicit approval on an action card.</p>
+                </div>
+                {chatStatus?.provider && <Pill tone="neutral" >{chatStatus.provider.model}</Pill>}
+              </div>
+
+              {chatError && (
+                <div className="error-banner" role="alert">
+                  <strong>Chat error</strong>
+                  <span>{chatError}</span>
+                </div>
+              )}
+
+              <div className="chat-thread" ref={chatThreadRef} aria-live="polite">
+                {!chatMessages.length && !chatSending && (
+                  <div className="chat-welcome">
+                    <h3>Ask me anything</h3>
+                    <p>I am a general assistant inside this dashboard, with extra tools for your trading system. For example:</p>
+                    <ul>
+                      <li>“What is the current state of my bots and positions?”</li>
+                      <li>“Analyse XAUUSD on the H1 and explain the bias.”</li>
+                      <li>“Close all losing positions” — I will prepare the exact actions for your approval.</li>
+                      <li>“Explain what a stop-loss sweep is.”</li>
+                    </ul>
+                    <p className="muted-text">Trade and bot-control actions never run by themselves: each one appears as an approval card and executes only if you approve it.</p>
+                  </div>
+                )}
+                {chatMessages.map((message) => (
+                  <div key={message.id} className={`chat-message ${message.role}`}>
+                    <div className="chat-bubble">
+                      {message.content && (message.role === 'assistant' ? <ChatMarkdown text={message.content} /> : <p className="chat-user-text">{message.content}</p>)}
+                      {(message.actions || []).map((action) => (
+                        <ChatActionCard key={action.id} action={action} resolving={chatResolving} onResolve={resolveChatAction} />
+                      ))}
+                    </div>
+                  </div>
+                ))}
+                {chatOrphanActions.map((action) => (
+                  <div key={`orphan-${action.id}`} className="chat-message assistant">
+                    <div className="chat-bubble">
+                      <ChatActionCard action={action} resolving={chatResolving} onResolve={resolveChatAction} />
+                    </div>
+                  </div>
+                ))}
+                {chatSending && (
+                  <div className="chat-message assistant">
+                    <div className="chat-bubble chat-thinking"><span className="chat-dots" aria-hidden="true"><i /><i /><i /></span> Thinking…</div>
+                  </div>
+                )}
+              </div>
+
+              <form className="chat-composer" onSubmit={(event) => { event.preventDefault(); sendChatMessage() }}>
+                <textarea
+                  name="chat-input"
+                  aria-label="Message the assistant"
+                  placeholder={chatStatus?.provider_configured ? 'Message the assistant… (Enter to send, Shift+Enter for a new line)' : 'Configure an AI provider on the AI Governor page first…'}
+                  value={chatInput}
+                  rows={2}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault()
+                      sendChatMessage()
+                    }
+                  }}
+                />
+                <button type="submit" className="primary" disabled={chatSending || !chatInput.trim()}>{chatSending ? 'Sending…' : 'Send'}</button>
+              </form>
+            </section>
+          </section>
+        )}
+
         {tab === 'logs' && (
           <section className="panel wide" aria-label="Control and risk event log">
             <div className="panel-header">
@@ -2735,6 +3396,14 @@ function App() {
         )}
       </main>
       </div>
+
+      <TesterReportDialog
+        reportId={selectedReportId}
+        detail={reportDetail}
+        error={reportDetailError}
+        dialogRef={reportDialogRef}
+        onClose={closeTesterReport}
+      />
 
       {confirmation && (
         <div className="dialog-layer">

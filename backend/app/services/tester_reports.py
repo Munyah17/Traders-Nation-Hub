@@ -15,6 +15,10 @@ from ..config import PROJECT_ROOT
 TESTER_RUNS_ROOT = PROJECT_ROOT / "tester_runs"
 
 METRIC_LABELS = {
+    "History Quality": "history_quality",
+    "Bars": "bars",
+    "Ticks": "ticks",
+    "Symbols": "symbols",
     "Total Net Profit": "net_profit",
     "Gross Profit": "gross_profit",
     "Gross Loss": "gross_loss",
@@ -22,9 +26,19 @@ METRIC_LABELS = {
     "Expected Payoff": "expected_payoff",
     "Recovery Factor": "recovery_factor",
     "Sharpe Ratio": "sharpe_ratio",
+    "Margin Level": "margin_level",
+    "Z-Score": "z_score",
+    "AHPR": "ahpr",
+    "GHPR": "ghpr",
+    "LR Correlation": "lr_correlation",
+    "LR Standard Error": "lr_standard_error",
+    "OnTester result": "ontester_result",
     "Balance Drawdown Absolute": "dd_absolute",
     "Balance Drawdown Maximal": "dd_maximal",
     "Balance Drawdown Relative": "dd_relative",
+    "Equity Drawdown Absolute": "equity_dd_absolute",
+    "Equity Drawdown Maximal": "equity_dd_maximal",
+    "Equity Drawdown Relative": "equity_dd_relative",
     "Total Trades": "total_trades",
     "Total Deals": "total_deals",
     "Short Trades (won %)": "short_trades",
@@ -35,6 +49,18 @@ METRIC_LABELS = {
     "Largest loss trade": "largest_loss_trade",
     "Average profit trade": "avg_profit_trade",
     "Average loss trade": "avg_loss_trade",
+    "Maximum consecutive wins ($)": "max_consecutive_wins",
+    "Maximum consecutive losses ($)": "max_consecutive_losses",
+    "Maximal consecutive profit (count)": "max_consecutive_profit",
+    "Maximal consecutive loss (count)": "max_consecutive_loss",
+    "Average consecutive wins": "avg_consecutive_wins",
+    "Average consecutive losses": "avg_consecutive_losses",
+    "Correlation (Profits,MFE)": "correlation_profits_mfe",
+    "Correlation (Profits,MAE)": "correlation_profits_mae",
+    "Correlation (MFE,MAE)": "correlation_mfe_mae",
+    "Minimal position holding time": "min_holding_time",
+    "Maximal position holding time": "max_holding_time",
+    "Average position holding time": "avg_holding_time",
 }
 
 SETTING_LABELS = {
@@ -42,6 +68,8 @@ SETTING_LABELS = {
     "Symbol": "symbol",
     "Period": "period",
     "Model": "model",
+    "Company": "company",
+    "Currency": "currency",
     "Initial Deposit": "initial_deposit",
     "Leverage": "leverage",
     "Quality": "modeling_quality",
@@ -49,6 +77,7 @@ SETTING_LABELS = {
     "Ticks in test": "ticks_in_test",
 }
 
+ORDER_COLUMNS = ["open_time", "order", "symbol", "type", "volume", "price", "sl", "tp", "time", "state", "comment"]
 DEAL_COLUMNS = ["time", "deal", "symbol", "type", "direction", "volume", "price", "order", "commission", "swap", "profit", "balance", "comment"]
 
 
@@ -98,11 +127,50 @@ def parse_report(path: Path) -> dict:
 
     settings = {}
     metrics = {}
+    inputs = {}
+    orders = []
     deals = []
+    in_inputs = False
+    in_orders = False
     in_deals = False
     deal_columns = DEAL_COLUMNS
 
     for cells in rows:
+        if in_inputs:
+            if cells and cells[0].strip():
+                in_inputs = False
+            else:
+                assignment = cells[1].strip() if len(cells) > 1 else ""
+                if "=" in assignment:
+                    key, value = assignment.split("=", 1)
+                    if key.startswith("Inp"):
+                        inputs[key] = value
+                continue
+
+        if len(cells) >= 2 and cells[0] == "Inputs:":
+            in_inputs = True
+            continue
+
+        if cells and cells[0] == "Orders":
+            in_orders = True
+            continue
+
+        if in_orders:
+            if cells and cells[0] == "Deals":
+                in_orders = False
+                continue
+            if len(cells) >= 2 and cells[0] == "Open Time" and cells[1] == "Order":
+                continue
+            if len(cells) >= len(ORDER_COLUMNS) and cells[1].strip().isdigit():
+                order = {}
+                for index, column in enumerate(ORDER_COLUMNS):
+                    order[column] = cells[index] if index < len(cells) else ""
+                for numeric in ("price", "sl", "tp"):
+                    order[numeric] = clean_number(order[numeric]) or 0.0
+                order["order"] = int(cells[1])
+                orders.append(order)
+            continue
+
         if in_deals:
             if len(cells) >= len(deal_columns) and cells[1].strip().isdigit():
                 deal = {}
@@ -149,6 +217,7 @@ def parse_report(path: Path) -> dict:
 
     return {
         "settings": settings,
+        "inputs": inputs,
         "symbol": settings.get("symbol", ""),
         "timeframe": timeframe,
         "date_from": period_match.group(2) if period_match else "",
@@ -156,6 +225,8 @@ def parse_report(path: Path) -> dict:
         "metrics": metrics,
         "numeric": numeric_metrics,
         "win_rate": win_rate,
+        "orders": orders,
+        "order_count": len(orders),
         "deals": deals,
         "deal_count": len(deals),
     }
@@ -201,6 +272,8 @@ def scan_reports() -> list[dict]:
             parsed = parse_report_cached(htm)
         except (OSError, ValueError):
             continue
+        if not parsed["settings"].get("expert"):
+            continue
         reports.append({
             "id": report_id,
             "report_file": htm.name,
@@ -210,13 +283,23 @@ def scan_reports() -> list[dict]:
             "date_from": parsed["date_from"],
             "date_to": parsed["date_to"],
             "net_profit": parsed["numeric"].get("net_profit"),
+            "gross_profit": parsed["numeric"].get("gross_profit"),
+            "gross_loss": parsed["numeric"].get("gross_loss"),
             "profit_factor": parsed["numeric"].get("profit_factor"),
             "expected_payoff": parsed["numeric"].get("expected_payoff"),
             "sharpe_ratio": parsed["numeric"].get("sharpe_ratio"),
             "recovery_factor": parsed["numeric"].get("recovery_factor"),
             "dd_maximal_raw": parsed["metrics"].get("dd_maximal", ""),
+            "largest_loss_trade": parsed["numeric"].get("largest_loss_trade"),
+            "avg_loss_trade": parsed["numeric"].get("avg_loss_trade"),
+            "initial_deposit": clean_number(parsed["settings"].get("initial_deposit", "")),
+            "risk_percent": clean_number(parsed["inputs"].get("InpRiskPercent", "")),
+            "strategy_mode": parsed["inputs"].get("InpStrategyMode", ""),
+            "scalp_flatten_minutes": clean_number(parsed["inputs"].get("InpScalpFlattenBeforeEndMinutes", "")),
             "total_trades": parsed["numeric"].get("total_trades"),
             "total_deals": parsed["numeric"].get("total_deals"),
+            "profit_trade_count": parsed["numeric"].get("profit_trades"),
+            "loss_trade_count": parsed["numeric"].get("loss_trades"),
             "win_rate": parsed["win_rate"],
             "deal_count": parsed["deal_count"],
         })

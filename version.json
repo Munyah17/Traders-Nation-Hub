@@ -1,16 +1,24 @@
 {
-  "version": "0.0.27",
+  "version": "0.0.28",
   "increment": "0.0.1",
-  "buildCount": 27,
-  "updatedAt": "2026-12-28T13:09:43.160Z",
+  "buildCount": 28,
+  "updatedAt": "2026-12-28T13:33:51.915Z",
   "history": [
     {
-      "version": "0.0.27",
+      "version": "0.0.28",
       "commit": null,
-      "date": "2026-12-28T13:09:43.160Z",
+      "date": "2026-12-28T13:33:51.915Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.27",
+      "commit": "948e791",
+      "date": "2026-12-28T15:09:42+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Sync version metadata for MT5 import commit"
     },
     {
       "version": "0.0.26",

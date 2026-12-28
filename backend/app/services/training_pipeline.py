@@ -85,6 +85,8 @@ def load_bars(symbol: str, timeframe: str, source: str) -> pd.DataFrame:
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
     frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
     frame = frame.drop_duplicates(subset=["timestamp"], keep="last").sort_values("timestamp").reset_index(drop=True)
+    if frame["volume"].fillna(0).le(0).all() and frame["tick_volume"].fillna(0).gt(0).any():
+        frame["volume"] = frame["tick_volume"]
     if len(frame) < 100:
         raise RuntimeError(f"only {len(frame)} usable bars are stored; ingest more history before training")
     return frame
@@ -300,7 +302,10 @@ def build_feature_frame(
         frame, calendar_columns = add_calendar_features(frame)
         feature_columns.extend(calendar_columns)
     frame = frame.replace([np.inf, -np.inf], np.nan).reset_index(drop=True)
-    return frame, feature_columns
+    coverage = frame[feature_columns].notna().mean()
+    keep_columns = [column for column in feature_columns if coverage.get(column, 0.0) >= 0.20]
+    frame.attrs["dropped_sparse_features"] = [column for column in feature_columns if column not in keep_columns]
+    return frame, keep_columns
 
 
 def build_dataset(
@@ -323,11 +328,12 @@ def build_dataset(
     frame = frame.dropna(subset=["label", "forward_return"]).reset_index(drop=True)
     coverage = frame[feature_columns].notna().mean()
     keep_columns = [column for column in feature_columns if coverage.get(column, 0.0) >= 0.20]
+    previously_dropped = list(frame.attrs.get("dropped_sparse_features", []))
     dropped_sparse = [column for column in feature_columns if column not in keep_columns]
     feature_columns = keep_columns
     missing_critical = frame[feature_columns].isna().all(axis=1) if feature_columns else pd.Series(True, index=frame.index)
     frame = frame.loc[~missing_critical].reset_index(drop=True)
-    frame.attrs["dropped_sparse_features"] = dropped_sparse
+    frame.attrs["dropped_sparse_features"] = previously_dropped + dropped_sparse
     return frame, feature_columns
 
 

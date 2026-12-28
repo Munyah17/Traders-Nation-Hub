@@ -4,6 +4,7 @@ import { api } from './lib/api'
 import { useColorScheme } from './lib/useColorScheme'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
 import ProfileMenu from './components/ProfileMenu'
+import TradingPage from './components/TradingPage'
 import './App.css'
 
 const emptyAccount = {
@@ -43,6 +44,7 @@ const emptyBot = {
 
 const navigation = [
   { id: 'overview', label: 'Overview', hint: 'System state' },
+  { id: 'trading', label: 'Trading', hint: 'Manual control' },
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
   { id: 'trades', label: 'Trades', hint: 'Results & money' },
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
@@ -62,6 +64,11 @@ const pageCopy = {
     eyebrow: 'Operations',
     title: 'Overview',
     description: 'Terminal connectivity, execution readiness, and current control-plane state.',
+  },
+  trading: {
+    eyebrow: 'Manual Intervention',
+    title: 'Trading',
+    description: 'Open, modify, and close positions and orders directly through the terminal.',
   },
   revenue: {
     eyebrow: 'Performance',
@@ -787,6 +794,14 @@ function NavIcon({ id }) {
         <rect x="14" y="4" width="6" height="6" rx="1" />
         <rect x="4" y="14" width="6" height="6" rx="1" />
         <rect x="14" y="14" width="6" height="6" rx="1" />
+      </>
+    ),
+    trading: (
+      <>
+        <path d="M7 4v2M7 18v2M12 3v2M12 19v2M17 5v2M17 17v2" />
+        <rect x="5.5" y="6" width="3" height="12" rx="0.6" />
+        <rect x="10.5" y="5" width="3" height="14" rx="0.6" />
+        <rect x="15.5" y="7" width="3" height="10" rx="0.6" />
       </>
     ),
     revenue: (
@@ -2946,6 +2961,8 @@ function App() {
           </section>
         )}
 
+        {tab === 'trading' && <TradingPage accounts={accounts} />}
+
         {tab === 'trades' && (
           <section className="page-grid" aria-label="Trades report">
             {!tradesLive?.available ? (
@@ -3569,6 +3586,27 @@ function App() {
           </section>
         )}
       </main>
+
+      {tab !== 'trading' && (
+        <nav className="app-bottomnav" aria-label="Quick navigation">
+          {navigation.filter((item) => ['overview', 'trading', 'bots', 'chat'].includes(item.id)).map((item) => (
+            <a
+              key={item.id}
+              href={item.id === 'overview' ? '/' : `/?tab=${item.id}`}
+              className={tab === item.id ? 'active' : ''}
+              aria-current={tab === item.id ? 'page' : undefined}
+              onClick={(event) => selectTab(item.id, event)}
+            >
+              <NavIcon id={item.id} />
+              <span>{item.id === 'chat' ? 'AI Chat' : item.label}</span>
+            </a>
+          ))}
+          <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open full navigation">
+            <span className="menu-lines" aria-hidden="true" />
+            <span>More</span>
+          </button>
+        </nav>
+      )}
 
       <div className="chat-dock-root">
         <button

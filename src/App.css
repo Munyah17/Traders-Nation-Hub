@@ -3169,3 +3169,350 @@ button.danger {
 .settings-group select {
   width: 100%;
 }
+
+/*--- trading page -----------------------------------------------------------*/
+
+.profit-text {
+  color: var(--profit);
+  font-weight: 700;
+}
+
+.loss-text {
+  color: var(--loss);
+  font-weight: 700;
+}
+
+button.danger-outline {
+  border-color: var(--danger);
+  color: var(--danger-text);
+  background: transparent;
+}
+
+button.danger-outline:hover {
+  background: var(--danger-quiet);
+}
+
+.trading-toolbar-panel {
+  margin-bottom: 14px;
+}
+
+.trading-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.trading-account-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.trading-account-picker span {
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.trading-balance-line {
+  margin-left: auto;
+  color: var(--muted-strong);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.trading-subnav {
+  display: flex;
+  gap: 4px;
+}
+
+.trading-subnav button {
+  flex: 1;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  color: var(--muted-strong);
+  background: transparent;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.trading-subnav button.active {
+  border-color: var(--accent);
+  color: var(--accent-contrast);
+  background: var(--accent);
+}
+
+.trading-subnav-top {
+  margin-bottom: 14px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.trading-subnav-bottom {
+  display: none;
+}
+
+.order-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+
+.order-form label {
+  display: grid;
+  gap: 6px;
+}
+
+.order-form label span {
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+}
+
+.order-form-actions {
+  display: flex;
+  align-items: flex-end;
+}
+
+.chart-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.chart-controls input {
+  width: 110px;
+  text-transform: uppercase;
+}
+
+.chart-title-row {
+  display: flex;
+  align-items: center;
+  margin-bottom: 8px;
+  gap: 10px;
+}
+
+.chart-last-price {
+  margin-left: auto;
+  color: var(--text-strong);
+  font-size: 15px;
+  font-weight: 800;
+}
+
+.candle-chart {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--output-bg);
+}
+
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 0.5;
+  stroke-dasharray: 2 3;
+}
+
+.chart-price-label {
+  fill: var(--muted);
+  font-size: 9px;
+}
+
+.candle-up .candle-body {
+  fill: var(--profit);
+}
+
+.candle-up .candle-wick {
+  stroke: var(--profit);
+  stroke-width: 1;
+}
+
+.candle-down .candle-body {
+  fill: var(--loss);
+}
+
+.candle-down .candle-wick {
+  stroke: var(--loss);
+  stroke-width: 1;
+}
+
+.history-section-title {
+  margin: 16px 0 8px;
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.trading-settings-copy p {
+  color: var(--muted-strong);
+  font-size: 13.5px;
+  line-height: 1.55;
+}
+
+.modify-bar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  gap: 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  background: var(--dialog-bg);
+  box-shadow: var(--dialog-shadow);
+}
+
+.modify-bar label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.modify-bar label span {
+  color: var(--muted-strong);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.modify-bar input {
+  width: 100px;
+}
+
+@media (max-width: 1180px) {
+  .trading-subnav-top {
+    display: none;
+  }
+
+  .trading-subnav-bottom {
+    position: fixed;
+    z-index: 30;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.12);
+  }
+
+  .trading-subnav-bottom button {
+    min-height: 46px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    font-size: 12px;
+  }
+
+  .trading-subnav-bottom button.active {
+    color: var(--accent-contrast);
+    background: var(--accent);
+  }
+
+  .trading-page {
+    padding-bottom: 66px;
+  }
+
+  .modify-bar {
+    bottom: 64px;
+  }
+}
+
+/*--- app-wide mobile bottom navigation --------------------------------------*/
+
+.app-bottomnav {
+  display: none;
+}
+
+@media (max-width: 1180px) {
+  .app-bottomnav {
+    position: fixed;
+    z-index: 30;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    display: flex;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+    gap: 4px;
+    border-top: 1px solid var(--border);
+    background: var(--bg);
+    box-shadow: 0 -8px 24px rgba(15, 23, 42, 0.12);
+  }
+
+  .app-bottomnav a,
+  .app-bottomnav button {
+    display: grid;
+    flex: 1;
+    min-height: 48px;
+    padding: 4px 2px;
+    place-items: center;
+    align-content: center;
+    gap: 3px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    color: var(--muted-strong);
+    background: transparent;
+    font-size: 10.5px;
+    font-weight: 700;
+    text-decoration: none;
+    cursor: pointer;
+  }
+
+  .app-bottomnav a.active,
+  .app-bottomnav a:active {
+    color: var(--accent-contrast);
+    background: var(--accent);
+  }
+
+  .app-bottomnav .nav-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .app-bottomnav .menu-lines {
+    width: 15px;
+  }
+
+  .main {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .chat-dock-root {
+    bottom: calc(66px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+.subnav-icon {
+  width: 19px;
+  height: 19px;
+}
+
+@media (min-width: 1181px) {
+  .trading-subnav-top button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 8px;
+    gap: 7px;
+  }
+}
+
+@media (max-width: 1180px) {
+  .trading-subnav-bottom button {
+    display: grid;
+    padding: 5px 2px;
+    place-items: center;
+    align-content: center;
+    gap: 2px;
+  }
+}

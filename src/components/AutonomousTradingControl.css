@@ -1,0 +1,132 @@
+.autonomous-panel {
+  grid-column: 1 / -1;
+  border-color: color-mix(in srgb, var(--accent) 22%, var(--border));
+}
+
+.autonomy-state {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 15px;
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.autonomy-state strong {
+  color: var(--text-strong);
+  font-size: 13px;
+}
+
+.autonomy-state p {
+  margin: 0;
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.autonomy-state-good {
+  border-left-color: var(--accent);
+}
+
+.autonomy-state-warn {
+  border-left-color: var(--warning);
+}
+
+.autonomy-state-bad {
+  border-left-color: var(--danger);
+}
+
+.autonomy-state-muted,
+.autonomy-state-neutral {
+  border-left-color: var(--muted-subtle);
+}
+
+.autonomy-controls {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) auto;
+  gap: 14px;
+  align-items: end;
+}
+
+.autonomy-bot-picker select {
+  max-width: 620px;
+}
+
+.autonomy-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.autonomy-metrics {
+  margin-top: 14px;
+}
+
+.autonomy-validation {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.autonomy-validation.not-passed {
+  border-color: color-mix(in srgb, var(--warning) 34%, var(--border));
+  background: var(--warning-quiet);
+}
+
+.autonomy-validation.passed {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--border));
+  background: var(--accent-quiet);
+}
+
+.autonomy-validation p {
+  margin: 1px 0 0;
+  color: var(--muted-strong);
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.autonomy-facts {
+  display: grid;
+  gap: 7px;
+  margin: 14px 0 0;
+  padding-left: 19px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.autonomy-facts code {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--muted-strong);
+  background: var(--subtle-surface);
+  font-size: 0.92em;
+}
+
+@media (max-width: 760px) {
+  .autonomy-controls {
+    grid-template-columns: 1fr;
+  }
+
+  .autonomy-actions {
+    justify-content: stretch;
+  }
+
+  .autonomy-actions button {
+    flex: 1 1 150px;
+  }
+
+  .autonomy-validation {
+    grid-template-columns: 1fr;
+  }
+}

@@ -1,6 +1,7 @@
 import { cloneElement, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
+import AutonomousTradingControl from './components/AutonomousTradingControl'
 import './App.css'
 
 const emptyAccount = {
@@ -980,6 +981,7 @@ function App() {
   const [health, setHealth] = useState(null)
   const [accounts, setAccounts] = useState([])
   const [bots, setBots] = useState([])
+  const [autonomy, setAutonomy] = useState(null)
   const [decisions, setDecisions] = useState([])
   const [events, setEvents] = useState([])
   const [risk, setRisk] = useState(null)
@@ -1090,7 +1092,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk, nextChatStatus] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -1117,9 +1119,11 @@ function App() {
       safe(api.get('/api/training/scalp-shadow'), null),
       safe(api.get('/api/risk/portfolio'), null),
       safe(api.get('/api/chat/status'), null),
+      safe(api.get('/api/autonomy'), null),
     ])
     setAccounts(nextAccounts || [])
     setBots(nextBots || [])
+    setAutonomy(nextAutonomy)
     setHorizonPresets(nextHorizons?.presets || [])
     setDecisions(nextDecisions || [])
     setEvents(nextEvents || [])
@@ -1756,6 +1760,44 @@ function App() {
     action?.()
   }
 
+  function startAutonomousTrading(botId) {
+    const bot = bots.find((item) => Number(item.id) === Number(botId))
+    if (!bot) {
+      setError('Select a bot profile before starting autonomous trading.')
+      return
+    }
+    const account = accounts.find((item) => String(item.id) === String(bot.account_id))
+    const environment = account?.environment || 'unknown'
+    const killNote = (autonomy?.global_kill_switch ?? risk?.global_kill_switch)
+      ? ' Because the global kill switch is currently engaged, this explicit confirmation also clears it for the selected profile.'
+      : ''
+    const validationNote = autonomy?.validation?.activation_eligible
+      ? 'Strict cost-aware ML validation is marked as passed.'
+      : 'Strict cost-aware ML validation has not passed, so this is a manual risk-controlled override rather than a validated-edge claim.'
+    const accountNote = environment === 'demo'
+      ? 'The assigned account is marked demo.'
+      : `Warning: the assigned account is marked ${environment}; confirm that autonomous execution there is intentional.`
+    requestConfirmation({
+      eyebrow: 'Autonomous execution',
+      title: `Start autonomous trading on ${bot.name}?`,
+      message: `This persists the autonomous setting, writes enabled=1 to the MT5 control file, and allows the attached expert advisor to open new trades when its closed-bar rules pass.${killNote} ${validationNote} ${accountNote} Deterministic spread, position, loss, drawdown, float-shield, catastrophic-floor, and maximum-age limits remain enforced.`,
+      confirmLabel: 'Start Autonomous Trading',
+      tone: environment === 'demo' ? 'warning' : 'danger',
+      action: () => runAction('autonomy-start', () => api.post('/api/autonomy/start', {
+        bot_id: botId,
+        clear_kill_switch: true,
+        reason: 'dashboard manual autonomous start',
+      }), 'Autonomous trading start requested.'),
+    })
+  }
+
+  function pauseAutonomousTrading(botId) {
+    runAction('autonomy-pause', () => api.post('/api/autonomy/pause', {
+      bot_id: botId,
+      reason: 'dashboard manual autonomous pause',
+    }), 'Autonomous trading paused.')
+  }
+
   function haltBot(bot) {
     requestConfirmation({
       eyebrow: 'Execution control',
@@ -2180,6 +2222,14 @@ function App() {
 
         {tab === 'bots' && (
           <section className="two-column" aria-label="Bot configuration">
+            <AutonomousTradingControl
+              autonomy={autonomy}
+              bots={bots}
+              accounts={accounts}
+              busy={busy}
+              onStart={startAutonomousTrading}
+              onPause={pauseAutonomousTrading}
+            />
             <section className="panel">
               <div className="panel-header">
                 <div>

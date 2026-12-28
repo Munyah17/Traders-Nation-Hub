@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from .db import init_db, rows
-from .routers import accounts, ai, analytics, backtests, bots, broker_audit, chat, event_trading, mt5, risk, trades, training
+from .routers import accounts, ai, analytics, autonomy, backtests, bots, broker_audit, chat, event_trading, mt5, risk, trades, training
 from .routers.analytics import collect_equity_snapshots
 from .services.ai_outcomes import evaluate_pending_outcomes
 from .services.scalp_shadow import maintain_scalp_shadow
@@ -97,6 +97,7 @@ def health() -> dict:
 app.include_router(accounts.router)
 app.include_router(analytics.router)
 app.include_router(bots.router)
+app.include_router(autonomy.router)
 app.include_router(ai.router)
 app.include_router(risk.router)
 app.include_router(mt5.router)

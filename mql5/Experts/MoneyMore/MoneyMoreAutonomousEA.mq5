@@ -5,7 +5,7 @@
 //| demo before any live use. No profit is claimed or implied.       |
 //+------------------------------------------------------------------+
 #property copyright "Money More App"
-#property version   "1.00"
+#property version   "1.01"
 #property description "Adaptive multi-symbol MT5 execution engine with deterministic risk controls."
 
 #include <SkillKit\SkillKit_Time.mqh>
@@ -1451,7 +1451,7 @@ bool EnforceGuards(const MMControl &control)
             g_traders[i].CloseAll("account loss limit");
       return false;
      }
-   return control.enabled;
+   return true;
   }
 
 //+------------------------------------------------------------------+

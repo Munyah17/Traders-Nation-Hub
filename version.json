@@ -1,16 +1,24 @@
 {
-  "version": "0.0.37",
+  "version": "0.0.38",
   "increment": "0.0.1",
-  "buildCount": 37,
-  "updatedAt": "2026-12-28T14:47:09.591Z",
+  "buildCount": 38,
+  "updatedAt": "2026-12-28T14:50:39.475Z",
   "history": [
     {
-      "version": "0.0.37",
+      "version": "0.0.38",
       "commit": null,
-      "date": "2026-12-28T14:47:09.591Z",
+      "date": "2026-12-28T14:50:39.475Z",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Application build"
+    },
+    {
+      "version": "0.0.37",
+      "commit": "7c3cf30",
+      "date": "2026-12-28T16:47:08+02:00",
       "author": "Munyah17",
       "type": "commit",
-      "summary": "Repository commit"
+      "summary": "Improve strategy-mode helper layout and form semantics"
     },
     {
       "version": "0.0.36",

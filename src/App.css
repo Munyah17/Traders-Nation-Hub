@@ -1386,7 +1386,10 @@ summary:hover {
     display: grid;
     flex: 0 0 34px;
     width: 34px;
+    min-width: 34px;
     height: 34px;
+    min-height: 34px;
+    padding: 0;
     place-items: center;
     border: 1px solid var(--border);
     border-radius: 50%;

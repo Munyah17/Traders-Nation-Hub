@@ -2013,7 +2013,6 @@ function App() {
       <header className="mobile-appbar">
         <button type="button" ref={menuButtonRef} className="menu-button" aria-label="Open navigation" aria-controls="primary-sidebar" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen(true)}>
           <span className="menu-lines" aria-hidden="true" />
-          <span>Menu</span>
         </button>
         <span className="mobile-appbar-actions">
           {!desktopLayout && <ThemeToggle />}

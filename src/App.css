@@ -950,6 +950,10 @@ td.actions button:last-child {
   gap: 12px;
 }
 
+.form-row-single {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .field {
   display: grid;
   min-width: 0;
@@ -2570,6 +2574,7 @@ dialog::backdrop {
 
 .chat-dock-setup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -2578,6 +2583,14 @@ dialog::backdrop {
   border: 1px solid color-mix(in srgb, var(--warning, #b7791f) 40%, transparent);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
+}
+
+/* the button must never shrink below its label width: squeezing it wrapped
+   the label onto two lines ("Set Up" over "Chat"); let the paragraph absorb
+   the narrowness instead, and wrap the row as a whole in tight spaces */
+.chat-dock-setup button {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .chat-dock-setup p {

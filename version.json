@@ -1,16 +1,24 @@
 {
-  "version": "0.0.47",
+  "version": "0.0.48",
   "increment": "0.0.1",
-  "buildCount": 47,
-  "updatedAt": "2026-12-28T17:02:05.808Z",
+  "buildCount": 48,
+  "updatedAt": "2026-12-28T20:31:20.379Z",
   "history": [
     {
-      "version": "0.0.47",
+      "version": "0.0.48",
       "commit": null,
-      "date": "2026-12-28T17:02:05.808Z",
+      "date": "2026-12-28T20:31:20.379Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.47",
+      "commit": "8cf07ed",
+      "date": "2026-12-28T19:02:05+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add dedicated MT5-style Trading page with mobile bottom navigation"
     },
     {
       "version": "0.0.46",

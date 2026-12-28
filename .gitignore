@@ -69,3 +69,7 @@ nul
 # Local verification artifacts
 .tmp_verify/
 tmp_verify*/
+
+# Local screenshot evidence artifacts
+mt5_screen.png
+probe-screens/

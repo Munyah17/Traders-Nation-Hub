@@ -3559,8 +3559,20 @@ button.danger-outline:hover {
   background: var(--danger-quiet);
 }
 
+.trading-page {
+  display: grid;
+  gap: 14px;
+}
+
+.trading-page > .panel.wide,
+.trading-page > .trading-subnav {
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+}
+
 .trading-toolbar-panel {
-  margin-bottom: 14px;
+  margin-bottom: 0;
 }
 
 .trading-toolbar {
@@ -3614,7 +3626,7 @@ button.danger-outline:hover {
 }
 
 .trading-subnav-top {
-  margin-bottom: 14px;
+  margin-bottom: 0;
   padding: 4px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
@@ -3623,6 +3635,123 @@ button.danger-outline:hover {
 
 .trading-subnav-bottom {
   display: none;
+}
+
+.quote-toolbar,
+.monitor-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.quote-toolbar input {
+  width: min(190px, 100%);
+}
+
+.quote-updated,
+.trade-synced,
+.chart-updated {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.quote-symbol-button {
+  padding: 0;
+  border: 0;
+  color: var(--text-strong);
+  background: transparent;
+  font: inherit;
+  font-weight: 800;
+  text-align: start;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.quote-symbol-button:hover,
+.quote-symbol-button:focus-visible {
+  color: var(--accent-strong);
+  text-decoration-color: currentColor;
+}
+
+.quote-symbol-button + small {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+.trade-monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  gap: 10px;
+}
+
+.monitor-metric {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.monitor-metric span {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.monitor-metric strong {
+  display: block;
+  margin-top: 6px;
+  color: var(--text-strong);
+  font-size: 20px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.order-secondary-panel summary {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  list-style: none;
+  cursor: pointer;
+}
+
+.order-secondary-panel summary::-webkit-details-marker {
+  display: none;
+}
+
+.order-secondary-panel summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+
+.order-secondary-panel summary h2 {
+  margin: 0;
+  color: var(--text-strong);
+  font-size: 17px;
+  line-height: 1.25;
+}
+
+.order-secondary-panel summary p {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.order-secondary-panel details[open] .order-form {
+  margin-top: 17px;
 }
 
 .order-form {
@@ -3672,6 +3801,10 @@ button.danger-outline:hover {
   color: var(--text-strong);
   font-size: 15px;
   font-weight: 800;
+}
+
+.chart-click-surface {
+  min-width: 0;
 }
 
 .candle-chart {
@@ -3903,5 +4036,47 @@ button.danger-outline:hover {
     place-items: center;
     align-content: center;
     gap: 2px;
+  }
+}
+
+@media (max-width: 640px) {
+  .trading-page {
+    gap: 12px;
+  }
+
+  .quote-toolbar,
+  .monitor-actions,
+  .chart-controls {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .quote-toolbar input,
+  .chart-controls input,
+  .chart-controls select {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+
+  .quote-toolbar button,
+  .chart-controls button,
+  .monitor-actions button {
+    flex: 1 1 auto;
+  }
+
+  .chart-title-row {
+    flex-wrap: wrap;
+  }
+
+  .chart-last-price {
+    margin-left: 0;
+  }
+
+  .chart-updated {
+    width: 100%;
+  }
+
+  .order-secondary-panel summary {
+    align-items: flex-start;
   }
 }

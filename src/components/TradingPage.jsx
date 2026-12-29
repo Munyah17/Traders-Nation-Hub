@@ -68,6 +68,17 @@ function normalizeCandle(item) {
   return { open, high, low, close, time }
 }
 
+function firstNumber(item, ...keys) {
+  const value = field(item, ...keys)
+  const number = Number(value)
+  return value === undefined || value === null || value === '' || Number.isNaN(number) ? undefined : number
+}
+
+function quoteDigits(row, symbol) {
+  const digits = firstNumber(row, 'digits', 'price_digits')
+  return digits === undefined ? priceDigits(symbol) : digits
+}
+
 function SubIcon({ id }) {
   const paths = {
     quotes: <><path d="M9 6h11M9 12h11M9 18h11" /><circle cx="5" cy="6" r="1" fill="currentColor" stroke="none" /><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none" /><circle cx="5" cy="18" r="1" fill="currentColor" stroke="none" /></>,
@@ -168,7 +179,9 @@ function CandleChart({ candles, symbol }) {
 
 /*--- main page --------------------------------------------------------------*/
 
-const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1']
+const TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'W1', 'MN1']
+const QUOTE_REFRESH_MS = 2500
+const MONITOR_REFRESH_MS = 5000
 
 export default function TradingPage({ accounts }) {
   const mcpAccounts = useMemo(() => accounts.filter((a) => a.mcp_url || a.has_mcp_api_key), [accounts])
@@ -178,14 +191,18 @@ export default function TradingPage({ accounts }) {
   const [status, setStatus] = useState(null)
   const [overview, setOverview] = useState(null)
   const [quotes, setQuotes] = useState(null)
+  const [quoteError, setQuoteError] = useState('')
+  const [quoteFilter, setQuoteFilter] = useState('')
   const [history, setHistory] = useState(null)
-  const [chart, setChart] = useState({ candles: [], loading: false, error: '' })
+  const [chart, setChart] = useState({ candles: [], loading: false, error: '', updatedAt: '' })
   const [symbol, setSymbol] = useState('XAUUSD')
   const [timeframe, setTimeframe] = useState('H1')
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [confirm, setConfirm] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [openingChart, setOpeningChart] = useState(false)
+  const [syncedAt, setSyncedAt] = useState('')
   const [orderForm, setOrderForm] = useState({ type: 'buy', volume: '0.01', price: '', sl: '', tp: '' })
   const [modifyForm, setModifyForm] = useState(null)
 
@@ -207,6 +224,7 @@ export default function TradingPage({ accounts }) {
     try {
       const data = await api.get(`/api/trading/overview?${accountParam}`)
       setOverview(data)
+      setSyncedAt(new Date().toLocaleTimeString())
       setError('')
     } catch (err) {
       setOverview(null)
@@ -216,9 +234,12 @@ export default function TradingPage({ accounts }) {
 
   const loadQuotes = useCallback(async () => {
     try {
-      const data = await api.get(`/api/trading/quotes?${accountParam}`)
+      const data = await api.get(`/api/trading/quotes?limit=500&${accountParam}`)
       setQuotes(data)
-    } catch { setQuotes(null) }
+      setQuoteError('')
+    } catch (err) {
+      setQuoteError(err.message)
+    }
   }, [accountParam])
 
   const loadHistory = useCallback(async () => {
@@ -234,38 +255,71 @@ export default function TradingPage({ accounts }) {
     try {
       const data = await api.get(`/api/trading/chart?symbol=${encodeURIComponent(symbol)}&timeframe=${timeframe}&count=140&${accountParam}`)
       const candles = asList(data.candles).map(normalizeCandle).filter(Boolean)
-      setChart({ candles, loading: false, error: candles.length ? '' : 'no candles returned' })
+      setChart({
+        candles,
+        loading: false,
+        error: candles.length ? '' : 'no candles returned',
+        updatedAt: new Date().toLocaleTimeString(),
+      })
     } catch (err) {
-      setChart({ candles: [], loading: false, error: err.message })
+      setChart((current) => ({ ...current, loading: false, error: err.message }))
     }
   }, [symbol, timeframe, accountParam])
 
   useEffect(() => {
-    setOverview(null)
-    setQuotes(null)
-    setHistory(null)
-    setNotice('')
-    loadStatus()
+    const timer = window.setTimeout(() => {
+      setOverview(null)
+      setQuotes(null)
+      setQuoteError('')
+      setHistory(null)
+      setNotice('')
+      setSyncedAt('')
+      loadStatus()
+    }, 0)
+    return () => window.clearTimeout(timer)
   }, [loadStatus])
 
   useEffect(() => {
     if (!status?.connected) return undefined
-    loadOverview()
-    loadQuotes()
-    const timer = window.setInterval(() => {
+    const initial = window.setTimeout(() => {
       loadOverview()
       loadQuotes()
-      if (view === 'history') loadHistory()
-    }, 10000)
-    return () => window.clearInterval(timer)
-  }, [status?.connected, loadOverview, loadQuotes, loadHistory, view])
+    }, 0)
+    const timer = window.setInterval(loadOverview, MONITOR_REFRESH_MS)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
+  }, [status?.connected, loadOverview, loadQuotes])
 
   useEffect(() => {
-    if (status?.connected && view === 'charts') loadChart()
+    if (!status?.connected || view !== 'quotes') return undefined
+    const initial = window.setTimeout(loadQuotes, 0)
+    const timer = window.setInterval(loadQuotes, QUOTE_REFRESH_MS)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
+  }, [status?.connected, view, loadQuotes])
+
+  useEffect(() => {
+    if (!status?.connected || view !== 'charts') return undefined
+    const initial = window.setTimeout(loadChart, 0)
+    const timer = window.setInterval(loadChart, 15000)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
   }, [status?.connected, view, loadChart])
 
   useEffect(() => {
-    if (status?.connected && view === 'history') loadHistory()
+    if (!status?.connected || view !== 'history') return undefined
+    const initial = window.setTimeout(loadHistory, 0)
+    const timer = window.setInterval(loadHistory, 10000)
+    return () => {
+      window.clearTimeout(initial)
+      window.clearInterval(timer)
+    }
   }, [status?.connected, view, loadHistory])
 
   const runAction = async (fn, successMessage) => {
@@ -289,11 +343,16 @@ export default function TradingPage({ accounts }) {
   const quoteRows = asList(quotes?.symbols)
   const historyPositions = asList(history?.positions)
   const historyOrders = asList(history?.orders)
-  const accountInfo = overview?.account_info && typeof overview.account_info === 'object' ? overview.account_info : {}
-  const infoSource = Array.isArray(overview?.account_info) ? overview.account_info[0] || {} : accountInfo
+  const infoSource = field(overview?.account_info, 'account') || (Array.isArray(overview?.account_info) ? overview.account_info[0] : overview?.account_info) || {}
   const balance = field(infoSource, 'balance')
   const equity = field(infoSource, 'equity')
   const marginFree = field(infoSource, 'margin_free', 'free_margin')
+  const openProfit = positions.reduce((total, position) => total + (firstNumber(position, 'profit', 'pnl') || 0), 0)
+  const quoteNeedle = quoteFilter.trim().toLowerCase()
+  const filteredQuoteRows = quoteNeedle
+    ? quoteRows.filter((row) => `${field(row, 'symbol', 'name') || ''} ${field(row, 'description') || ''}`.toLowerCase().includes(quoteNeedle))
+    : quoteRows
+  const terminalChartAvailable = Array.isArray(status?.tools) && status.tools.includes('chart_open')
 
   const submitOrder = () => {
     const isMarket = orderForm.type === 'buy' || orderForm.type === 'sell'
@@ -385,6 +444,28 @@ export default function TradingPage({ accounts }) {
     })
   }
 
+  const showChart = (nextSymbol = symbol) => {
+    setSymbol(nextSymbol)
+    setView('charts')
+  }
+
+  const openTerminalChart = async (nextSymbol = symbol, nextTimeframe = timeframe) => {
+    setOpeningChart(true)
+    setError('')
+    try {
+      await api.post('/api/trading/chart/open', {
+        account_id: Number(accountId) || undefined,
+        symbol: nextSymbol.trim().toUpperCase(),
+        timeframe: nextTimeframe,
+      })
+      setNotice(`Opened ${nextSymbol} ${nextTimeframe} in MetaTrader`)
+    } catch (err) {
+      setError(err.message)
+    } finally {
+      setOpeningChart(false)
+    }
+  }
+
   const subnavItems = [
     { id: 'quotes', label: 'Quotes' },
     { id: 'charts', label: 'Charts' },
@@ -452,28 +533,55 @@ export default function TradingPage({ accounts }) {
 
       {view === 'quotes' && (
         <section className="panel wide">
-          <div className="panel-header"><div><h2>Quotes</h2><p>Market Watch symbols with live bid/ask from the terminal.</p></div></div>
+          <div className="panel-header">
+            <div>
+              <h2>Quotes</h2>
+              <p>Live Market Watch bid/ask, refreshed every {QUOTE_REFRESH_MS / 1000} seconds while this tab is open.</p>
+            </div>
+            <div className="quote-toolbar">
+              <input
+                value={quoteFilter}
+                onChange={(event) => setQuoteFilter(event.target.value)}
+                placeholder="Filter symbols"
+                aria-label="Filter symbols"
+                autoComplete="off"
+              />
+              <span className={`pill pill-${status?.connected ? 'good' : 'bad'}`}>{status?.connected ? 'Live' : 'Offline'}</span>
+              <span className="quote-updated">{quotes?.updated_at ? `Updated ${formatTime(quotes.updated_at)}` : 'Waiting for quotes'}</span>
+              <button type="button" className="secondary" onClick={loadQuotes} disabled={!status?.connected}>Refresh</button>
+            </div>
+          </div>
           {!status?.connected && <div className="empty-state"><strong>Terminal offline</strong><p>Quotes appear when the terminal MCP connection is live.</p></div>}
-          {status?.connected && !quoteRows.length && <div className="empty-state"><strong>No symbols</strong><p>The terminal returned no Market Watch symbols.</p></div>}
-          {quoteRows.length > 0 && (
+          {status?.connected && quoteError && <div className="empty-state"><strong>Quotes unavailable</strong><p>{quoteError}</p></div>}
+          {status?.connected && !quoteError && !quoteRows.length && <div className="empty-state"><strong>No symbols</strong><p>The terminal returned no Market Watch symbols.</p></div>}
+          {status?.connected && quoteRows.length > 0 && !filteredQuoteRows.length && (
+            <div className="empty-state"><strong>No matches</strong><p>No Market Watch symbol matches “{quoteFilter}”.</p></div>
+          )}
+          {filteredQuoteRows.length > 0 && (
             <div className="table-wrap">
               <table>
-                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Spread</th><th></th></tr></thead>
+                <thead><tr><th>Symbol</th><th>Bid</th><th>Ask</th><th>Spread</th><th>Updated</th><th></th></tr></thead>
                 <tbody>
-                  {quoteRows.map((row, index) => {
+                  {filteredQuoteRows.map((row, index) => {
                     const sym = field(row, 'symbol', 'name') || `#${index}`
+                    const digits = quoteDigits(row, sym)
                     const bid = field(row, 'bid')
                     const ask = field(row, 'ask')
                     const spread = bid !== undefined && ask !== undefined ? Math.abs(ask - bid) : field(row, 'spread')
                     return (
-                      <tr key={sym}>
-                        <td data-label="Symbol"><strong translate="no">{sym}</strong></td>
-                        <td data-label="Bid">{num(bid, priceDigits(sym))}</td>
-                        <td data-label="Ask">{num(ask, priceDigits(sym))}</td>
-                        <td data-label="Spread">{num(spread, priceDigits(sym))}</td>
-                        <td className="actions" data-label="Trade">
+                      <tr key={sym} className="quote-row" onDoubleClick={() => showChart(sym)} title={`Double-click to chart ${sym}`}>
+                        <td data-label="Symbol">
+                          <button type="button" className="quote-symbol-button" onClick={() => showChart(sym)} translate="no">{sym}</button>
+                          {field(row, 'description') && <small>{field(row, 'description')}</small>}
+                        </td>
+                        <td data-label="Bid">{num(bid, digits)}</td>
+                        <td data-label="Ask">{num(ask, digits)}</td>
+                        <td data-label="Spread">{num(spread, digits)}</td>
+                        <td data-label="Updated">{formatTime(field(row, 'update_time', 'updated_at'))}</td>
+                        <td className="actions" data-label="Actions">
                           <button type="button" className="secondary" onClick={() => { setSymbol(sym); setView('trade') }}>Trade</button>
-                          <button type="button" className="secondary" onClick={() => { setSymbol(sym); setView('charts') }}>Chart</button>
+                          <button type="button" className="secondary" onClick={() => showChart(sym)}>Chart</button>
+                          {terminalChartAvailable && <button type="button" className="secondary" onClick={() => openTerminalChart(sym)}>Terminal</button>}
                         </td>
                       </tr>
                     )
@@ -488,13 +596,21 @@ export default function TradingPage({ accounts }) {
       {view === 'charts' && (
         <section className="panel wide">
           <div className="panel-header">
-            <div><h2>Charts</h2><p>Candlestick history from the terminal.</p></div>
+            <div>
+              <h2>Charts</h2>
+              <p>Live terminal candles. Open the native MT5 chart or refresh the embedded candle view.</p>
+            </div>
             <div className="chart-controls">
               <input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} aria-label="Symbol" spellCheck={false} />
               <select value={timeframe} onChange={(event) => setTimeframe(event.target.value)} aria-label="Timeframe">
                 {TIMEFRAMES.map((tf) => <option key={tf} value={tf}>{tf}</option>)}
               </select>
-              <button type="button" className="secondary" onClick={loadChart} disabled={chart.loading}>{chart.loading ? 'Loading…' : 'Reload'}</button>
+              <button type="button" className="secondary" onClick={loadChart} disabled={!status?.connected || chart.loading}>{chart.loading ? 'Loading…' : 'Reload'}</button>
+              {terminalChartAvailable && (
+                <button type="button" className="primary" onClick={() => openTerminalChart()} disabled={!status?.connected || openingChart}>
+                  {openingChart ? 'Opening…' : 'Open in terminal'}
+                </button>
+              )}
             </div>
           </div>
           {!status?.connected && <div className="empty-state"><strong>Terminal offline</strong><p>Charts load when the terminal connection is live.</p></div>}
@@ -508,8 +624,11 @@ export default function TradingPage({ accounts }) {
                 <strong translate="no">{symbol}</strong>
                 <span className="pill pill-neutral">{timeframe}</span>
                 <span className="chart-last-price">{num(chart.candles[chart.candles.length - 1].close, priceDigits(symbol))}</span>
+                <span className="chart-updated">Updated {chart.updatedAt || '—'}</span>
               </div>
-              <CandleChart candles={chart.candles} symbol={symbol} />
+              <div className="chart-click-surface" onDoubleClick={() => terminalChartAvailable && openTerminalChart()} title={terminalChartAvailable ? 'Double-click to open this chart in MetaTrader' : undefined}>
+                <CandleChart candles={chart.candles} symbol={symbol} />
+              </div>
             </>
           )}
         </section>
@@ -517,6 +636,23 @@ export default function TradingPage({ accounts }) {
 
       {view === 'trade' && (
         <>
+          <section className="panel wide trade-monitor-panel">
+            <div className="panel-header">
+              <div><h2>Trade Monitor</h2><p>Live account exposure and operations. Refreshes every {MONITOR_REFRESH_MS / 1000} seconds.</p></div>
+              <div className="monitor-actions">
+                <span className="trade-synced">{syncedAt ? `Synced ${syncedAt}` : 'Waiting for terminal'}</span>
+                <button type="button" className="secondary" onClick={loadOverview} disabled={!status?.connected}>Refresh</button>
+              </div>
+            </div>
+            <div className="trade-monitor-grid" aria-live="polite">
+              <div className="monitor-metric"><span>Open positions</span><strong>{positions.length}</strong></div>
+              <div className="monitor-metric"><span>Pending orders</span><strong>{pendingOrders.length}</strong></div>
+              <div className="monitor-metric"><span>Floating P/L</span><strong className={openProfit >= 0 ? 'profit-text' : 'loss-text'}>{num(openProfit)}</strong></div>
+              <div className="monitor-metric"><span>Equity</span><strong>{num(equity)}</strong></div>
+              <div className="monitor-metric"><span>Free margin</span><strong>{num(marginFree)}</strong></div>
+            </div>
+          </section>
+
           <section className="panel wide">
             <div className="panel-header"><div><h2>Open Positions</h2><p>Live positions on the connected account.</p></div><span className="pill pill-neutral">{positions.length}</span></div>
             {!status?.connected && <div className="empty-state"><strong>Terminal offline</strong><p>Positions appear when the terminal connection is live.</p></div>}
@@ -543,6 +679,7 @@ export default function TradingPage({ accounts }) {
                           <td data-label="T/P">{num(field(position, 'tp', 'take_profit'), priceDigits(sym))}</td>
                           <td data-label="Profit"><span className={profit >= 0 ? 'profit-text' : 'loss-text'}>{num(profit)}</span></td>
                           <td className="actions" data-label="Actions">
+                            <button type="button" className="secondary" onClick={() => showChart(sym)}>Chart</button>
                             <button type="button" className="secondary" onClick={() => openModify(position)}>SL/TP</button>
                             <button type="button" className="danger-outline" onClick={() => askClosePosition(position)}>Close</button>
                           </td>
@@ -577,6 +714,7 @@ export default function TradingPage({ accounts }) {
                           <td data-label="S/L">{num(field(order, 'sl', 'stop_loss'), priceDigits(sym))}</td>
                           <td data-label="T/P">{num(field(order, 'tp', 'take_profit'), priceDigits(sym))}</td>
                           <td className="actions" data-label="Actions">
+                            <button type="button" className="secondary" onClick={() => showChart(sym)}>Chart</button>
                             <button type="button" className="secondary" onClick={() => openModify(order)}>SL/TP</button>
                             <button type="button" className="danger-outline" onClick={() => askDeleteOrder(order)}>Delete</button>
                           </td>
@@ -589,46 +727,51 @@ export default function TradingPage({ accounts }) {
             )}
           </section>
 
-          <section className="panel wide">
-            <div className="panel-header"><div><h2>New Order</h2><p>Manual market or pending order. You confirm before anything is sent.</p></div></div>
-            <div className="order-form">
-              <label>
-                <span>Symbol</span>
-                <input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} spellCheck={false} autoComplete="off" />
-              </label>
-              <label>
-                <span>Type</span>
-                <select value={orderForm.type} onChange={(event) => setOrderForm({ ...orderForm, type: event.target.value })}>
-                  <option value="buy">Market Buy</option>
-                  <option value="sell">Market Sell</option>
-                  <option value="buy_limit">Buy Limit</option>
-                  <option value="sell_limit">Sell Limit</option>
-                  <option value="buy_stop">Buy Stop</option>
-                  <option value="sell_stop">Sell Stop</option>
-                </select>
-              </label>
-              <label>
-                <span>Volume</span>
-                <input value={orderForm.volume} onChange={(event) => setOrderForm({ ...orderForm, volume: event.target.value })} inputMode="decimal" autoComplete="off" />
-              </label>
-              {orderForm.type !== 'buy' && orderForm.type !== 'sell' && (
+          <section className="panel wide order-secondary-panel">
+            <details>
+              <summary>
+                <div><h2>New Order</h2><p>Secondary manual action — confirmation required before anything is sent.</p></div>
+                <span className="pill pill-neutral">Secondary</span>
+              </summary>
+              <div className="order-form">
                 <label>
-                  <span>Price</span>
-                  <input value={orderForm.price} onChange={(event) => setOrderForm({ ...orderForm, price: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="required" />
+                  <span>Symbol</span>
+                  <input value={symbol} onChange={(event) => setSymbol(event.target.value.toUpperCase())} spellCheck={false} autoComplete="off" />
                 </label>
-              )}
-              <label>
-                <span>Stop loss</span>
-                <input value={orderForm.sl} onChange={(event) => setOrderForm({ ...orderForm, sl: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="optional" />
-              </label>
-              <label>
-                <span>Take profit</span>
-                <input value={orderForm.tp} onChange={(event) => setOrderForm({ ...orderForm, tp: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="optional" />
-              </label>
-              <div className="order-form-actions">
-                <button type="button" className="primary" onClick={submitOrder} disabled={!status?.connected}>Review order</button>
+                <label>
+                  <span>Type</span>
+                  <select value={orderForm.type} onChange={(event) => setOrderForm({ ...orderForm, type: event.target.value })}>
+                    <option value="buy">Market Buy</option>
+                    <option value="sell">Market Sell</option>
+                    <option value="buy_limit">Buy Limit</option>
+                    <option value="sell_limit">Sell Limit</option>
+                    <option value="buy_stop">Buy Stop</option>
+                    <option value="sell_stop">Sell Stop</option>
+                  </select>
+                </label>
+                <label>
+                  <span>Volume</span>
+                  <input value={orderForm.volume} onChange={(event) => setOrderForm({ ...orderForm, volume: event.target.value })} inputMode="decimal" autoComplete="off" />
+                </label>
+                {orderForm.type !== 'buy' && orderForm.type !== 'sell' && (
+                  <label>
+                    <span>Price</span>
+                    <input value={orderForm.price} onChange={(event) => setOrderForm({ ...orderForm, price: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="required" />
+                  </label>
+                )}
+                <label>
+                  <span>Stop loss</span>
+                  <input value={orderForm.sl} onChange={(event) => setOrderForm({ ...orderForm, sl: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="optional" />
+                </label>
+                <label>
+                  <span>Take profit</span>
+                  <input value={orderForm.tp} onChange={(event) => setOrderForm({ ...orderForm, tp: event.target.value })} inputMode="decimal" autoComplete="off" placeholder="optional" />
+                </label>
+                <div className="order-form-actions">
+                  <button type="button" className="primary" onClick={submitOrder} disabled={!status?.connected}>Review order</button>
+                </div>
               </div>
-            </div>
+            </details>
           </section>
         </>
       )}

@@ -12,6 +12,7 @@ import backend.app.db as db
 from backend.app.routers.ai import analyze_now, latest_reference_bar
 from backend.app.schemas import AnalyzeRequest
 from backend.app.services.ai_outcomes import evaluate_decision, evaluate_pending_outcomes
+from backend.app.services.knowledge_base import ingest_text_material
 from backend.app.services.model_governance import (
     backfill_model_registry,
     build_dataset_manifest,
@@ -311,6 +312,36 @@ class AIDecisionContractTests(TempDatabaseCase):
         self.assertIsNotNone(outcome)
         self.assertLess(outcome["outcome_cost_adjusted_return_pct"], 0)
         self.assertEqual(outcome["outcome_cost_exceeded"], 1)
+
+
+class KnowledgeBaseTests(TempDatabaseCase):
+    def test_educational_ml_articles_remain_reference_not_training_rows(self):
+        educational_article = """
+        Random Forest is an ensemble of decision trees that combines predictions by voting
+        for classification or averaging for regression. It exposes feature importance and
+        does not require feature normalization, but it can be computationally expensive.
+
+        RNN, LSTM, GRU, and Transformer architectures process sequential data differently.
+        Transformers use self-attention and parallelism, while recurrent architectures process
+        sequences step by step. Model complexity alone is not evidence of trading edge.
+
+        ```python
+        RandomForestClassifier(n_estimators=100, random_state=42)
+        X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2)
+        ```
+        """
+        result = ingest_text_material(
+            title="Educational ML architecture reference",
+            content=educational_article,
+            data_role="auto",
+            symbol="XAUUSD",
+            timeframe="M15",
+        )
+        self.assertEqual(result["training_use"], "reference")
+        self.assertEqual(result["status"], "stored")
+        for table in ("market_bars", "macro_series", "economic_events"):
+            count = db.rows(f"SELECT COUNT(*) AS count FROM {table}")[0]["count"]
+            self.assertEqual(count, 0, table)
 
 
 class ShadowPredictionTests(TempDatabaseCase):

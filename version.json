@@ -1,16 +1,24 @@
 {
-  "version": "0.0.59",
+  "version": "0.0.60",
   "increment": "0.0.1",
-  "buildCount": 59,
-  "updatedAt": "2026-12-29T15:04:52.640Z",
+  "buildCount": 60,
+  "updatedAt": "2026-12-29T17:30:05.370Z",
   "history": [
     {
-      "version": "0.0.59",
+      "version": "0.0.60",
       "commit": null,
-      "date": "2026-12-29T15:04:52.640Z",
+      "date": "2026-12-29T17:30:05.370Z",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.59",
+      "commit": "0f31720",
+      "date": "2026-12-29T17:05:08+02:00",
       "author": "Munyah17",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Show bottom navigation on every page"
     },
     {
       "version": "0.0.58",

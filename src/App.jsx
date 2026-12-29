@@ -812,6 +812,12 @@ function NavIcon({ id }) {
         <path d="M15 7h3v3" />
       </>
     ),
+    trades: (
+      <>
+        <path d="M7 7h11m-3-3 3 3-3 3" />
+        <path d="M17 17H6m3-3-3 3 3 3" />
+      </>
+    ),
     accounts: (
       <>
         <circle cx="12" cy="8" r="3.5" />
@@ -834,6 +840,13 @@ function NavIcon({ id }) {
       <>
         <path d="M4 6a3 3 0 0 1 3-3h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9l-5 4V6z" />
         <path d="M8 8h8M8 12h5" />
+      </>
+    ),
+    events: (
+      <>
+        <rect x="4" y="5" width="16" height="15" rx="2" />
+        <path d="M8 3v4M16 3v4M4 10h16" />
+        <path d="M13 11l-3 4h2.5l-1.5 4 4-5h-2.5l1.5-3z" />
       </>
     ),
     training: (

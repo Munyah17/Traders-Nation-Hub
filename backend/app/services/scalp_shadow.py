@@ -15,6 +15,7 @@ import pandas as pd
 
 from ..config import PROJECT_ROOT
 from ..db import execute, row, rows
+from .model_governance import registry_state_for_model_path, shadow_champion_model_path
 from .scalp_training import BarrierSpec, ScalpCostModel, triple_barrier_outcomes
 from .training_pipeline import build_feature_frame, jsonable, load_bars, timeframe_minutes
 
@@ -30,6 +31,13 @@ def load_scalp_artifact(path: str | Path) -> dict:
 
 
 def latest_scalp_model_path(symbol: str | None = None, timeframe: str | None = None, source: str | None = None) -> str:
+    champion = shadow_champion_model_path("scalp_shadow", symbol, timeframe, source)
+    if champion:
+        try:
+            load_scalp_artifact(champion)
+            return champion
+        except Exception as exc:
+            raise RuntimeError("shadow champion artifact is unavailable or invalid; reset or retire it before using challengers") from exc
     clauses = ["status='completed'", "model_path!=''"]
     params: list[str] = []
     if symbol:
@@ -47,6 +55,8 @@ def latest_scalp_model_path(symbol: str | None = None, timeframe: str | None = N
     )
     for item in candidates:
         path = item.get("model_path") or ""
+        if registry_state_for_model_path(path).get("status") in {"rejected", "retired"}:
+            continue
         try:
             load_scalp_artifact(path)
             return path
@@ -156,15 +166,7 @@ def record_scalp_shadow(prediction: dict) -> dict:
             model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
             raw_signal,shadow_bias,validation_edge,execution_mode,payload
         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
-        ON CONFLICT(model_path,bar_timestamp) DO UPDATE SET
-            probability_long=excluded.probability_long,
-            probability_short=excluded.probability_short,
-            raw_signal=excluded.raw_signal,
-            shadow_bias=excluded.shadow_bias,
-            validation_edge=excluded.validation_edge,
-            execution_mode=excluded.execution_mode,
-            payload=excluded.payload,
-            created_at=CURRENT_TIMESTAMP
+        ON CONFLICT(model_path,bar_timestamp) DO NOTHING
         """,
         (
             prediction["model_path"], prediction["symbol"], prediction["timeframe"], prediction["source"],

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.56",
+  "version": "0.0.57",
   "increment": "0.0.1",
-  "buildCount": 56,
-  "updatedAt": "2026-12-29T14:43:05.259Z",
+  "buildCount": 57,
+  "updatedAt": "2026-12-29T14:59:01.523Z",
   "history": [
     {
-      "version": "0.0.56",
+      "version": "0.0.57",
       "commit": null,
-      "date": "2026-12-29T14:43:05.259Z",
+      "date": "2026-12-29T14:59:01.523Z",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.56",
+      "commit": "c3e76c4",
+      "date": "2026-12-29T16:43:24+02:00",
       "author": "Munyah17",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Rename dashboard and align knowledge fields"
     },
     {
       "version": "0.0.55",

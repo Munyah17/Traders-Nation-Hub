@@ -12,13 +12,14 @@ from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.impute import SimpleImputer
 from sklearn.inspection import permutation_importance
-from sklearn.metrics import accuracy_score, balanced_accuracy_score, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import accuracy_score, balanced_accuracy_score, brier_score_loss, log_loss, precision_score, recall_score, roc_auc_score
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import StandardScaler
 
 from ..config import DATA_DIR
 from ..db import rows
+from .model_governance import build_dataset_manifest, registry_state_for_model_path, shadow_champion_model_path
 
 MODEL_DIR = DATA_DIR / "models"
 RANDOM_STATE = 42
@@ -351,12 +352,57 @@ def classifier_pipeline() -> Pipeline:
     ])
 
 
+def probability_calibration_report(y_true: np.ndarray, probabilities: np.ndarray, bins: int = 10) -> dict:
+    probabilities = np.clip(probabilities.astype(float), 1e-6, 1.0 - 1e-6)
+    report = {
+        "brier_score": float(brier_score_loss(y_true, probabilities)),
+        "log_loss": float(log_loss(y_true, probabilities, labels=[0, 1])),
+        "mean_predicted_probability": float(np.mean(probabilities)),
+        "observed_positive_rate": float(np.mean(y_true)),
+        "calibration_error": None,
+        "bins": [],
+    }
+    edges = np.linspace(0.0, 1.0, bins + 1)
+    weighted_error = 0.0
+    total = len(probabilities)
+    for index in range(bins):
+        lower = edges[index]
+        upper = edges[index + 1]
+        if index == bins - 1:
+            mask = (probabilities >= lower) & (probabilities <= upper)
+        else:
+            mask = (probabilities >= lower) & (probabilities < upper)
+        count = int(np.sum(mask))
+        if not count:
+            continue
+        mean_prediction = float(np.mean(probabilities[mask]))
+        observed = float(np.mean(y_true[mask]))
+        weighted_error += (count / total) * abs(mean_prediction - observed)
+        report["bins"].append({
+            "lower": round(float(lower), 2),
+            "upper": round(float(upper), 2),
+            "count": count,
+            "mean_predicted_probability": mean_prediction,
+            "observed_positive_rate": observed,
+            "gap": observed - mean_prediction,
+        })
+    report["calibration_error"] = float(weighted_error) if total else None
+    return report
+
+
 def classification_metrics(y_true: np.ndarray, predictions: np.ndarray, probabilities: np.ndarray) -> dict:
+    calibration = probability_calibration_report(y_true, probabilities)
     metrics = {
         "accuracy": accuracy_score(y_true, predictions),
         "balanced_accuracy": balanced_accuracy_score(y_true, predictions),
         "precision_up": precision_score(y_true, predictions, zero_division=0),
         "recall_up": recall_score(y_true, predictions, zero_division=0),
+        "brier_score": calibration["brier_score"],
+        "log_loss": calibration["log_loss"],
+        "calibration_error": calibration["calibration_error"],
+        "mean_predicted_probability": calibration["mean_predicted_probability"],
+        "observed_positive_rate": calibration["observed_positive_rate"],
+        "calibration_bins": calibration["bins"],
     }
     if len(np.unique(y_true)) == 2:
         metrics["roc_auc"] = roc_auc_score(y_true, probabilities)
@@ -371,7 +417,7 @@ def directional_metrics(forward_returns: np.ndarray, predictions: np.ndarray, pr
     selective_direction = np.where(probabilities >= 0.55, 1.0, np.where(probabilities <= 0.45, -1.0, 0.0))
     selective = selective_direction * forward_returns
     active = selective_direction != 0
-    return {
+    metrics = {
         "always_in_mean_forward_return": float(np.mean(always_in)),
         "always_in_cumulative_sum": float(np.sum(always_in)),
         "always_in_hit_rate": float(np.mean(always_in > 0)),
@@ -379,8 +425,14 @@ def directional_metrics(forward_returns: np.ndarray, predictions: np.ndarray, pr
         "selective_cumulative_sum": float(np.sum(selective)),
         "selective_hit_rate": float(np.mean(selective[active] > 0)) if np.any(active) else None,
         "selective_coverage": float(np.mean(active)),
-        "note": "Directional return metrics are research proxies before spread, commission, slippage, execution latency, and position sizing; they are not a trading backtest.",
+        "note": "Directional return metrics are research proxies before exact spread, commission, slippage, execution latency, and position sizing; they are not a trading backtest.",
     }
+    for basis_points, cost_return in ((2, 0.0002), (5, 0.0005), (10, 0.0010)):
+        net = selective - cost_return * active.astype(float)
+        metrics[f"selective_mean_net_after_{basis_points}bp_cost"] = float(np.mean(net[active])) if np.any(active) else None
+        metrics[f"selective_cumulative_net_after_{basis_points}bp_cost"] = float(np.sum(net))
+    metrics["cost_stress_note"] = "Cost sensitivity subtracts a fixed fractional cost per active directional decision; use the scalp triple-barrier validation for symbol-specific realistic cost modeling."
+    return metrics
 
 
 def evaluate_walk_forward(frame: pd.DataFrame, feature_columns: list[str], horizon_bars: int) -> tuple[dict, list[float], Pipeline | None, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None]:
@@ -414,8 +466,12 @@ def evaluate_walk_forward(frame: pd.DataFrame, feature_columns: list[str], horiz
     aggregate = {}
     numeric_keys = (
         "accuracy", "balanced_accuracy", "precision_up", "recall_up", "roc_auc",
+        "brier_score", "log_loss", "calibration_error", "mean_predicted_probability", "observed_positive_rate",
         "always_in_mean_forward_return", "always_in_cumulative_sum", "always_in_hit_rate",
         "selective_mean_forward_return", "selective_cumulative_sum", "selective_hit_rate", "selective_coverage",
+        "selective_mean_net_after_2bp_cost", "selective_cumulative_net_after_2bp_cost",
+        "selective_mean_net_after_5bp_cost", "selective_cumulative_net_after_5bp_cost",
+        "selective_mean_net_after_10bp_cost", "selective_cumulative_net_after_10bp_cost",
     )
     for key in numeric_keys:
         values = [fold[key] for fold in fold_metrics if isinstance(fold.get(key), (int, float))]
@@ -499,6 +555,27 @@ def train_model(
     if len(frame) < min_rows:
         raise RuntimeError(f"only {len(frame)} labeled rows available; requested minimum is {min_rows}")
     validation, _, last_model, last_eval = evaluate_walk_forward(frame, feature_columns, horizon_bars)
+    dataset_manifest = build_dataset_manifest(
+        kind="directional-research",
+        frame=frame,
+        feature_columns=feature_columns,
+        symbol=symbol,
+        timeframe=timeframe,
+        source=source,
+        horizon_bars=horizon_bars,
+        label_definition="binary sign of fixed-horizon close-to-close forward return; zero-cost direction research label",
+        label_version="directional-forward-close-v1",
+        validation_method=f"TimeSeriesSplit with gap={horizon_bars} bars",
+        purge_bars=horizon_bars,
+        embargo_bars=0,
+        cost_model={"type": "unpriced-directional-research", "cost_stress_basis_points": [2, 5, 10]},
+        extra={
+            "include_macro": include_macro,
+            "include_calendar": include_calendar,
+            "dropped_sparse_features": list(frame.attrs.get("dropped_sparse_features", [])),
+            "limitation": "This directional dataset is not a realistic execution-cost training label; use cost-aware scalp validation for tradeability evidence.",
+        },
+    )
 
     X = frame[feature_columns]
     y = frame["label"].astype(int).to_numpy()
@@ -518,6 +595,8 @@ def train_model(
         "include_calendar": include_calendar,
         "feature_columns": feature_columns,
         "dropped_sparse_features": list(frame.attrs.get("dropped_sparse_features", [])),
+        "dataset_fingerprint": dataset_manifest["fingerprint"],
+        "dataset_manifest": dataset_manifest,
         "validation_aggregate": validation["aggregate"],
         "leakage_controls": LEAKAGE_NOTE,
         "created_at": created.isoformat().replace("+00:00", "Z"),
@@ -549,6 +628,7 @@ def train_model(
         "data_end": frame["timestamp"].iloc[-1].isoformat(),
         "metrics": jsonable(metrics),
         "config": jsonable(metadata),
+        "dataset_manifest": jsonable(dataset_manifest),
         "model_path": str(artifact_path),
     }
 
@@ -561,6 +641,15 @@ def load_model(path: str | Path) -> dict:
 
 
 def latest_model_path(symbol: str | None = None, timeframe: str | None = None, source: str | None = None) -> str:
+    champion = shadow_champion_model_path("directional_research", symbol, timeframe, source)
+    if champion:
+        try:
+            artifact = joblib.load(champion)
+            if isinstance(artifact, dict) and "model" in artifact and "metadata" in artifact:
+                return champion
+            raise RuntimeError("invalid directional research artifact")
+        except Exception as exc:
+            raise RuntimeError("shadow champion artifact is unavailable or invalid; reset or retire it before using challengers") from exc
     clauses = ["status='completed'", "model_path!=''"]
     params = []
     if symbol:
@@ -578,6 +667,8 @@ def latest_model_path(symbol: str | None = None, timeframe: str | None = None, s
     )
     for item in found:
         path = item.get("model_path") or ""
+        if registry_state_for_model_path(path).get("status") in {"rejected", "retired"}:
+            continue
         try:
             artifact = joblib.load(path)
             if isinstance(artifact, dict) and "model" in artifact and "metadata" in artifact:

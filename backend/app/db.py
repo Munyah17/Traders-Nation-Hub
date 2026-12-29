@@ -70,8 +70,22 @@ CREATE TABLE IF NOT EXISTS ai_decisions (
     provider TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
     fallback INTEGER NOT NULL DEFAULT 0,
+    prediction_target TEXT NOT NULL DEFAULT '',
+    prediction_horizon_bars INTEGER,
+    reference_price REAL,
+    reference_bar_timestamp TEXT NOT NULL DEFAULT '',
+    reference_source TEXT NOT NULL DEFAULT '',
+    feature_version TEXT NOT NULL DEFAULT '',
+    execution_owner TEXT NOT NULL DEFAULT '',
+    expected_round_trip_cost_pct REAL,
+    applied INTEGER NOT NULL DEFAULT 0,
+    control_version INTEGER,
     outcome_return_pct REAL,
     outcome_direction_correct INTEGER,
+    outcome_horizon_bars INTEGER,
+    outcome_reference_price REAL,
+    outcome_cost_adjusted_return_pct REAL,
+    outcome_cost_exceeded INTEGER,
     outcome_evaluated_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -209,6 +223,57 @@ CREATE TABLE IF NOT EXISTS training_runs (
 CREATE INDEX IF NOT EXISTS idx_training_runs_created
     ON training_runs(created_at);
 
+CREATE TABLE IF NOT EXISTS training_datasets (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    horizon_bars INTEGER NOT NULL DEFAULT 0,
+    rows_total INTEGER NOT NULL DEFAULT 0,
+    feature_count INTEGER NOT NULL DEFAULT 0,
+    feature_hash TEXT NOT NULL DEFAULT '',
+    label_definition TEXT NOT NULL DEFAULT '',
+    label_version TEXT NOT NULL DEFAULT '',
+    cost_model TEXT NOT NULL DEFAULT '{}',
+    validation_method TEXT NOT NULL DEFAULT '',
+    purge_bars INTEGER NOT NULL DEFAULT 0,
+    embargo_bars INTEGER NOT NULL DEFAULT 0,
+    data_start TEXT NOT NULL DEFAULT '',
+    data_end TEXT NOT NULL DEFAULT '',
+    data_sha256 TEXT NOT NULL DEFAULT '',
+    manifest TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_training_datasets_lookup
+    ON training_datasets(kind,symbol,timeframe,source,created_at);
+
+CREATE TABLE IF NOT EXISTS model_registry (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    training_run_id INTEGER REFERENCES training_runs(id) ON DELETE SET NULL,
+    job_id TEXT NOT NULL DEFAULT '',
+    artifact_type TEXT NOT NULL,
+    model_path TEXT NOT NULL UNIQUE,
+    symbol TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'challenger',
+    status TEXT NOT NULL DEFAULT 'shadow_candidate',
+    validation_edge INTEGER NOT NULL DEFAULT 0,
+    validation_summary TEXT NOT NULL DEFAULT '{}',
+    dataset_fingerprint TEXT NOT NULL DEFAULT '',
+    manifest TEXT NOT NULL DEFAULT '{}',
+    review_reason TEXT NOT NULL DEFAULT '',
+    reviewed_at TEXT,
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_model_registry_lookup
+    ON model_registry(artifact_type,symbol,timeframe,source,status,role);
+
 CREATE TABLE IF NOT EXISTS broker_audit_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     fingerprint TEXT NOT NULL UNIQUE,
@@ -312,6 +377,16 @@ CREATE TABLE IF NOT EXISTS trade_learning_round_trips (
     close_weekday INTEGER,
     attribution TEXT NOT NULL DEFAULT '',
     market_context TEXT NOT NULL DEFAULT '{}',
+    ai_decision_id INTEGER,
+    shadow_prediction_id INTEGER,
+    mfe_price REAL,
+    mae_price REAL,
+    mfe_atr REAL,
+    mae_atr REAL,
+    excursion_bars INTEGER NOT NULL DEFAULT 0,
+    outcome_category TEXT NOT NULL DEFAULT '',
+    attribution_confidence TEXT NOT NULL DEFAULT 'low',
+    attribution_reason TEXT NOT NULL DEFAULT '',
     payload TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -478,6 +553,16 @@ def migrate_trade_learning_round_trips(conn: sqlite3.Connection) -> None:
         "close_weekday": "ALTER TABLE trade_learning_round_trips ADD COLUMN close_weekday INTEGER",
         "attribution": "ALTER TABLE trade_learning_round_trips ADD COLUMN attribution TEXT NOT NULL DEFAULT ''",
         "market_context": "ALTER TABLE trade_learning_round_trips ADD COLUMN market_context TEXT NOT NULL DEFAULT '{}'",
+        "ai_decision_id": "ALTER TABLE trade_learning_round_trips ADD COLUMN ai_decision_id INTEGER",
+        "shadow_prediction_id": "ALTER TABLE trade_learning_round_trips ADD COLUMN shadow_prediction_id INTEGER",
+        "mfe_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN mfe_price REAL",
+        "mae_price": "ALTER TABLE trade_learning_round_trips ADD COLUMN mae_price REAL",
+        "mfe_atr": "ALTER TABLE trade_learning_round_trips ADD COLUMN mfe_atr REAL",
+        "mae_atr": "ALTER TABLE trade_learning_round_trips ADD COLUMN mae_atr REAL",
+        "excursion_bars": "ALTER TABLE trade_learning_round_trips ADD COLUMN excursion_bars INTEGER NOT NULL DEFAULT 0",
+        "outcome_category": "ALTER TABLE trade_learning_round_trips ADD COLUMN outcome_category TEXT NOT NULL DEFAULT ''",
+        "attribution_confidence": "ALTER TABLE trade_learning_round_trips ADD COLUMN attribution_confidence TEXT NOT NULL DEFAULT 'low'",
+        "attribution_reason": "ALTER TABLE trade_learning_round_trips ADD COLUMN attribution_reason TEXT NOT NULL DEFAULT ''",
         "payload": "ALTER TABLE trade_learning_round_trips ADD COLUMN payload TEXT NOT NULL DEFAULT '{}'",
         "created_at": "ALTER TABLE trade_learning_round_trips ADD COLUMN created_at TEXT NOT NULL DEFAULT ''",
         "updated_at": "ALTER TABLE trade_learning_round_trips ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
@@ -522,8 +607,22 @@ def init_db() -> None:
             ("provider", "ALTER TABLE ai_decisions ADD COLUMN provider TEXT NOT NULL DEFAULT ''"),
             ("model", "ALTER TABLE ai_decisions ADD COLUMN model TEXT NOT NULL DEFAULT ''"),
             ("fallback", "ALTER TABLE ai_decisions ADD COLUMN fallback INTEGER NOT NULL DEFAULT 0"),
+            ("prediction_target", "ALTER TABLE ai_decisions ADD COLUMN prediction_target TEXT NOT NULL DEFAULT ''"),
+            ("prediction_horizon_bars", "ALTER TABLE ai_decisions ADD COLUMN prediction_horizon_bars INTEGER"),
+            ("reference_price", "ALTER TABLE ai_decisions ADD COLUMN reference_price REAL"),
+            ("reference_bar_timestamp", "ALTER TABLE ai_decisions ADD COLUMN reference_bar_timestamp TEXT NOT NULL DEFAULT ''"),
+            ("reference_source", "ALTER TABLE ai_decisions ADD COLUMN reference_source TEXT NOT NULL DEFAULT ''"),
+            ("feature_version", "ALTER TABLE ai_decisions ADD COLUMN feature_version TEXT NOT NULL DEFAULT ''"),
+            ("execution_owner", "ALTER TABLE ai_decisions ADD COLUMN execution_owner TEXT NOT NULL DEFAULT ''"),
+            ("expected_round_trip_cost_pct", "ALTER TABLE ai_decisions ADD COLUMN expected_round_trip_cost_pct REAL"),
+            ("applied", "ALTER TABLE ai_decisions ADD COLUMN applied INTEGER NOT NULL DEFAULT 0"),
+            ("control_version", "ALTER TABLE ai_decisions ADD COLUMN control_version INTEGER"),
             ("outcome_return_pct", "ALTER TABLE ai_decisions ADD COLUMN outcome_return_pct REAL"),
             ("outcome_direction_correct", "ALTER TABLE ai_decisions ADD COLUMN outcome_direction_correct INTEGER"),
+            ("outcome_horizon_bars", "ALTER TABLE ai_decisions ADD COLUMN outcome_horizon_bars INTEGER"),
+            ("outcome_reference_price", "ALTER TABLE ai_decisions ADD COLUMN outcome_reference_price REAL"),
+            ("outcome_cost_adjusted_return_pct", "ALTER TABLE ai_decisions ADD COLUMN outcome_cost_adjusted_return_pct REAL"),
+            ("outcome_cost_exceeded", "ALTER TABLE ai_decisions ADD COLUMN outcome_cost_exceeded INTEGER"),
             ("outcome_evaluated_at", "ALTER TABLE ai_decisions ADD COLUMN outcome_evaluated_at TEXT"),
         ]
         for column, statement in decision_migrations:

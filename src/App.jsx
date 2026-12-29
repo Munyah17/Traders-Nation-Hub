@@ -26,6 +26,12 @@ const emptyAccount = {
 
 const EXECUTION_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'W1', 'MN1']
 const RESEARCH_TIMEFRAMES = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'D3', 'W1', 'D14', 'D30', 'MN1', 'MN3', 'MN6']
+const MODEL_REVIEW_ACTIONS = {
+  'promote-shadow-champion': 'Promote shadow champion',
+  reject: 'Reject artifact',
+  retire: 'Retire artifact',
+  'reset-to-challenger': 'Reset to challenger',
+}
 
 const emptyBot = {
   account_id: '',
@@ -187,6 +193,12 @@ function formatNumber(value, digits = 2) {
   const numeric = numericValue(value)
   if (numeric === null) return '—'
   return numeric.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: digits })
+}
+
+function formatReturnBps(value) {
+  const numeric = numericValue(value)
+  if (numeric === null) return '—'
+  return `${numeric > 0 ? '+' : ''}${(numeric * 10000).toFixed(1)} bp`
 }
 
 function formatHoldHours(value) {
@@ -1002,6 +1014,9 @@ function App() {
   const [trainingStatus, setTrainingStatus] = useState(null)
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
+  const [trainingRegistry, setTrainingRegistry] = useState(null)
+  const [registryReview, setRegistryReview] = useState(null)
+  const [registryReviewReason, setRegistryReviewReason] = useState('')
   const [trainingPrediction, setTrainingPrediction] = useState(null)
   const [scalpShadow, setScalpShadow] = useState(null)
   const [volatileEvents, setVolatileEvents] = useState([])
@@ -1078,7 +1093,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -1093,6 +1108,7 @@ function App() {
       safe(api.get('/api/training/status'), null),
       safe(api.get('/api/training/jobs'), []),
       safe(api.get('/api/training/runs'), []),
+      safe(api.get('/api/training/registry'), null),
       safe(api.get('/api/event-trading/opportunities'), { events: [] }),
       safe(api.get('/api/event-trading/approvals'), []),
       safe(api.get('/api/ai/status'), null),
@@ -1123,6 +1139,7 @@ function App() {
     setTrainingStatus(nextTrainingStatus)
     setTrainingJobs(nextTrainingJobs || [])
     setTrainingRuns(nextTrainingRuns || [])
+    setTrainingRegistry(nextTrainingRegistry)
     const loadedVolatileEvents = nextVolatileEvents?.events || []
     setVolatileEvents(loadedVolatileEvents)
     setEventApprovals(nextEventApprovals || [])
@@ -1361,6 +1378,28 @@ function App() {
     } finally {
       setBusy('')
     }
+  }
+
+  function startRegistryReview(item, action) {
+    setRegistryReview({ id: item.id, action, label: item.model_path ? item.model_path.split('\\').pop().split('/').pop() : `artifact ${item.id}` })
+    setRegistryReviewReason('')
+  }
+
+  function cancelRegistryReview() {
+    setRegistryReview(null)
+    setRegistryReviewReason('')
+  }
+
+  async function submitRegistryReview(event) {
+    event.preventDefault()
+    if (!registryReview) return
+    const review = registryReview
+    const result = await runAction(
+      `model-review-${review.id}`,
+      () => api.post(`/api/training/registry/${review.id}/review`, { action: review.action, reason: registryReviewReason.trim() }),
+      `${MODEL_REVIEW_ACTIONS[review.action] || 'Model review'} recorded.`,
+    )
+    if (result) cancelRegistryReview()
   }
 
   function applyChatPayload(payload) {
@@ -1857,6 +1896,10 @@ function App() {
   const latestTrainingRun = directionalTrainingRuns[0] || (trainingStatus?.latest_run?.metrics?.walk_forward ? trainingStatus.latest_run : null)
   const latestTrainingAggregate = latestTrainingRun?.metrics?.walk_forward?.aggregate || {}
   const topTrainingFeatures = latestTrainingRun?.metrics?.top_permutation_features || []
+  const trainingRegistryItems = Array.isArray(trainingRegistry?.items) ? trainingRegistry.items : []
+  const trainingRegistrySummary = trainingRegistry?.summary || {}
+  const trainingRegistryChampionCount = numericValue(trainingRegistrySummary.shadow_champion_count)
+    ?? (Array.isArray(trainingRegistrySummary.shadow_champions) ? trainingRegistrySummary.shadow_champions.length : 0)
   const trainingBalancedAccuracy = numericValue(latestTrainingAggregate.balanced_accuracy_mean)
   const trainingRocAuc = numericValue(latestTrainingAggregate.roc_auc_mean)
   const trainingSelectiveHitRate = numericValue(latestTrainingAggregate.selective_hit_rate_mean)
@@ -1905,6 +1948,8 @@ function App() {
   const latestLearningDay = learningDailyReviews[0] || null
   const learningRecommendations = Array.isArray(tradeLearning?.recommendations) ? tradeLearning.recommendations : []
   const learningSegments = Array.isArray(tradeLearning?.segments) ? tradeLearning.segments : []
+  const learningLineage = tradeLearning?.lineage || {}
+  const learningOutcomeCategories = learningLineage.outcome_categories || {}
   const topLearningSegments = learningSegments
     .filter((segment) => ['symbol', 'setup', 'exit_reason', 'open_hour', 'volatility_regime', 'trend_regime', 'volume_regime', 'entry_delay_bucket'].includes(segment.dimension) && (segment.trades || 0) >= 2 && !['unattributed', 'unknown'].includes(segment.key))
     .sort((left, right) => Math.abs(right.net_profit || 0) - Math.abs(left.net_profit || 0))
@@ -2630,7 +2675,11 @@ function App() {
                     <small>{decision.symbol} · Confidence {decision.confidence} · {formatEventTime(decision.created_at)}</small>
                     <div className="metric-strip" role="group" aria-label="Decision engine and outcome">
                       <span>Engine <strong>{decision.fallback ? 'fallback rules' : decision.provider ? `${decision.provider}/${decision.model}` : 'embedded rules'}</strong></span>
+                      {decision.prediction_target && <span>Contract <strong>{decision.prediction_target}{decision.prediction_horizon_bars ? ` · ${decision.prediction_horizon_bars} bars` : ''}</strong></span>}
+                      {decision.execution_owner && <span>Entry/exit owner <strong>{decision.execution_owner}</strong></span>}
+                      {decision.expected_round_trip_cost_pct != null && <span>Expected cost <strong>{decision.expected_round_trip_cost_pct}%</strong></span>}
                       {decision.outcome_return_pct != null && <span>Forward <strong>{decision.outcome_return_pct}%</strong></span>}
+                      {decision.outcome_cost_adjusted_return_pct != null && <span>Cost-adjusted <strong>{decision.outcome_cost_adjusted_return_pct}%</strong></span>}
                       {decision.outcome_direction_correct != null && <span>Direction <strong>{decision.outcome_direction_correct ? 'hit' : 'miss'}</strong></span>}
                     </div>
                     <p>{decision.rationale}</p>
@@ -2718,7 +2767,7 @@ function App() {
               <div className="panel-header">
                 <div>
                   <h2>Latest Validation Evidence</h2>
-                  <p>Walk-forward research metrics before costs or execution constraints.</p>
+                  <p>Walk-forward research metrics with simple cost stress; not an execution backtest.</p>
                 </div>
                 <Pill tone={latestTrainingRun?.status === 'completed' ? 'good' : latestTrainingRun?.status === 'failed' ? 'bad' : 'muted'}>{latestTrainingRun?.status || 'none'}</Pill>
               </div>
@@ -2731,6 +2780,11 @@ function App() {
                     <div><dt>Balanced accuracy</dt><dd>{formatPercent((latestTrainingAggregate.balanced_accuracy_mean ?? 0) * 100)}</dd></div>
                     <div><dt>ROC AUC</dt><dd>{latestTrainingAggregate.roc_auc_mean?.toFixed?.(3) ?? '—'}</dd></div>
                     <div><dt>Selective coverage</dt><dd>{formatPercent((latestTrainingAggregate.selective_coverage_mean ?? 0) * 100)}</dd></div>
+                    <div><dt>Brier score</dt><dd>{formatNumber(latestTrainingAggregate.brier_score_mean, 4)}</dd></div>
+                    <div><dt>Calibration error</dt><dd>{formatPercent((latestTrainingAggregate.calibration_error_mean ?? 0) * 100)}</dd></div>
+                    <div><dt>Net @ 2 bp cost</dt><dd>{formatReturnBps(latestTrainingAggregate.selective_mean_net_after_2bp_cost_mean)}</dd></div>
+                    <div><dt>Net @ 5 bp cost</dt><dd>{formatReturnBps(latestTrainingAggregate.selective_mean_net_after_5bp_cost_mean)}</dd></div>
+                    <div><dt>Net @ 10 bp cost</dt><dd>{formatReturnBps(latestTrainingAggregate.selective_mean_net_after_10bp_cost_mean)}</dd></div>
                   </dl>
                   <div className="record-heading"><strong>Validation interpretation</strong><Pill tone={latestTrainingRun?.status === 'completed' ? (trainingEdgeEvidence ? 'warn' : 'bad') : 'muted'}>{latestTrainingRun?.status === 'completed' ? (trainingEdgeEvidence ? 'weak signal' : 'no edge') : 'pending'}</Pill></div>
                   <p className="muted-text">{trainingInterpretation}</p>
@@ -2745,9 +2799,91 @@ function App() {
                       ))}
                     </div>
                   ) : null}
-                  <p className="muted-text">These are research metrics before spread, commission, slippage, and execution latency. They are not proof of profitability.</p>
+                  <p className="muted-text">Cost stress uses fixed fractional assumptions and remains before exact spread, commission, slippage, and execution latency. These metrics are not proof of profitability.</p>
                 </>
               ) : <EmptyState title="No trained model yet">Ingest data, then start a walk-forward training job.</EmptyState>}
+            </section>
+
+            <section className="panel training-registry" aria-label="Model governance registry">
+              <div className="panel-header">
+                <div>
+                  <h2>Model Governance</h2>
+                  <p>Versioned datasets plus shadow/research artifact status. Promotion here never activates live execution.</p>
+                </div>
+                <Pill tone={trainingRegistryChampionCount > 0 ? 'warn' : 'muted'}>{trainingRegistryChampionCount > 0 ? `${trainingRegistryChampionCount} shadow champion${trainingRegistryChampionCount === 1 ? '' : 's'}` : 'no champion'}</Pill>
+              </div>
+              <div className="metric-strip" role="group" aria-label="Model governance summary">
+                <span>Artifacts <strong>{trainingRegistrySummary.artifacts || trainingRegistryItems.length}</strong></span>
+                <span>Versioned datasets <strong>{trainingRegistrySummary.datasets || 0}</strong></span>
+                <span>Latest dataset <strong translate="no">{trainingRegistrySummary.latest_dataset_at ? formatEventTime(trainingRegistrySummary.latest_dataset_at) : '—'}</strong></span>
+              </div>
+              {trainingRegistryItems.length ? (
+                <div className="decision-list registry-list">
+                  {trainingRegistryItems.slice(0, 6).map((item) => {
+                    const validationSummary = item.validation_summary || {}
+                    const outOfSample = validationSummary.out_of_sample || {}
+                    const walkForward = validationSummary.walk_forward_aggregate || {}
+                    const expectancy = validationSummary.expectancy_r ?? outOfSample.expectancy_r
+                    const balancedAccuracy = walkForward.balanced_accuracy_mean
+                    const evidence = validationSummary.trades ?? outOfSample.trades ?? outOfSample.oos_sample_size ?? validationSummary.folds ?? (balancedAccuracy !== undefined ? 'walk-forward' : '—')
+                    const fileName = item.model_path ? item.model_path.split(/[\\/]/).pop() : 'artifact unavailable'
+                    const status = item.status || 'shadow_candidate'
+                    const reviewOpen = registryReview?.id === item.id
+                    const reviewBusy = busy === `model-review-${item.id}`
+                    const showPromote = status !== 'shadow_champion'
+                    const canPromote = showPromote && Boolean(item.validation_edge)
+                    const canReset = status !== 'shadow_candidate' || item.role !== 'challenger'
+                    const canReject = !['rejected', 'retired'].includes(status)
+                    const canRetire = status !== 'retired'
+                    return (
+                      <article key={item.id}>
+                        <div className="record-heading">
+                          <strong>{item.artifact_type || 'model'} · <span translate="no">{item.symbol || 'all'} {item.timeframe || ''}</span></strong>
+                          <Pill tone={item.status === 'shadow_champion' ? 'warn' : item.status === 'rejected' ? 'bad' : item.status === 'retired' ? 'muted' : 'neutral'}>{(item.status || 'candidate').replace(/_/g, ' ')}</Pill>
+                        </div>
+                        <small title={item.model_path || ''} translate="no">{fileName} · {item.role || 'challenger'}</small>
+                        <div className="metric-strip" role="group" aria-label="Artifact validation evidence">
+                          <span>{item.artifact_type === 'scalp_shadow' ? 'Expectancy R' : 'Balanced acc.'} <strong>{formatNumber(item.artifact_type === 'scalp_shadow' ? expectancy : balancedAccuracy, 3)}</strong></span>
+                          <span>Evidence <strong>{evidence}</strong></span>
+                          <span>Dataset <strong translate="no">{item.dataset_fingerprint ? `${item.dataset_fingerprint.slice(0, 8)}…` : 'legacy'}</strong></span>
+                        </div>
+                        <small>{item.reviewed_at ? `Reviewed ${formatEventTime(item.reviewed_at)}` : `Registered ${formatEventTime(item.created_at)}`}{item.review_reason ? ` · ${item.review_reason}` : ''}</small>
+                        <div className="button-row registry-actions" role="group" aria-label={`Review actions for ${fileName}`}>
+                          {showPromote && <button type="button" disabled={!canPromote || reviewBusy} onClick={() => startRegistryReview(item, 'promote-shadow-champion')}>Promote shadow</button>}
+                          {canReset && <button type="button" disabled={reviewBusy} onClick={() => startRegistryReview(item, 'reset-to-challenger')}>Reset</button>}
+                          {canReject && <button type="button" className="danger" disabled={reviewBusy} onClick={() => startRegistryReview(item, 'reject')}>Reject</button>}
+                          {canRetire && <button type="button" disabled={reviewBusy} onClick={() => startRegistryReview(item, 'retire')}>Retire</button>}
+                        </div>
+                        {showPromote && !canPromote && <small className="registry-requirement">Promotion requires positive validation-edge evidence.</small>}
+                        {reviewOpen && (
+                          <form className="registry-review-form" onSubmit={submitRegistryReview}>
+                            <label htmlFor={`registry-review-reason-${item.id}`}>Reason for {MODEL_REVIEW_ACTIONS[registryReview.action]?.toLowerCase() || 'review'}</label>
+                            <textarea
+                              id={`registry-review-reason-${item.id}`}
+                              rows="3"
+                              maxLength="500"
+                              value={registryReviewReason}
+                              onChange={(event) => setRegistryReviewReason(event.target.value)}
+                              aria-describedby={`registry-review-help-${item.id}`}
+                              placeholder="Optional audit reason"
+                            />
+                            <p className="muted-text" id={`registry-review-help-${item.id}`}>
+                              {registryReview.action === 'promote-shadow-champion'
+                                ? 'This selects the reference artifact for future shadow comparison only. It does not activate live trading, resize positions, or bypass deterministic controls.'
+                                : 'This changes research governance status only. Live execution remains controlled by the EA and risk layer.'}
+                            </p>
+                            <div className="button-row">
+                              <button type="submit" className={registryReview.action === 'reject' ? 'danger' : 'primary'} disabled={reviewBusy}>{reviewBusy ? 'Recording…' : `Confirm ${MODEL_REVIEW_ACTIONS[registryReview.action] || 'review'}`}</button>
+                              <button type="button" disabled={reviewBusy} onClick={cancelRegistryReview}>Cancel</button>
+                            </div>
+                          </form>
+                        )}
+                      </article>
+                    )
+                  })}
+                </div>
+              ) : <EmptyState title="No governed artifacts yet">Training artifacts will be registered here after the next completed run.</EmptyState>}
+              <p className="muted-text">{trainingRegistryItems[0]?.governance_boundary || 'Model status is research governance only. Missing artifacts or features must fail safely, and deterministic risk controls remain authoritative.'}</p>
             </section>
 
             <section className="panel training-jobs">
@@ -3046,7 +3182,18 @@ function App() {
                         <span>Setup attribution <strong>{tradeLearning.coverage?.setup_coverage !== null && tradeLearning.coverage?.setup_coverage !== undefined ? formatPercent((tradeLearning.coverage?.setup_coverage || 0) * 100) : '—'}</strong></span>
                         <span>Exit-reason attribution <strong>{tradeLearning.coverage?.exit_reason_coverage !== null && tradeLearning.coverage?.exit_reason_coverage !== undefined ? formatPercent((tradeLearning.coverage?.exit_reason_coverage || 0) * 100) : '—'}</strong></span>
                         <span>Market-context join <strong>{tradeLearning.coverage?.market_context_coverage !== null && tradeLearning.coverage?.market_context_coverage !== undefined ? formatPercent((tradeLearning.coverage?.market_context_coverage || 0) * 100) : '—'}</strong></span>
+                        <span>MFE/MAE coverage <strong>{tradeLearning.coverage?.excursion_coverage !== null && tradeLearning.coverage?.excursion_coverage !== undefined ? formatPercent((tradeLearning.coverage?.excursion_coverage || 0) * 100) : '—'}</strong></span>
+                        <span>Shadow-prediction links <strong>{tradeLearning.coverage?.shadow_link_coverage !== null && tradeLearning.coverage?.shadow_link_coverage !== undefined ? formatPercent((tradeLearning.coverage?.shadow_link_coverage || 0) * 100) : '—'}</strong></span>
+                        <span>AI-control links <strong>{tradeLearning.coverage?.ai_control_link_coverage !== null && tradeLearning.coverage?.ai_control_link_coverage !== undefined ? formatPercent((tradeLearning.coverage?.ai_control_link_coverage || 0) * 100) : '—'}</strong></span>
                       </div>
+                      {Object.keys(learningOutcomeCategories).length ? (
+                        <div className="metric-strip" role="group" aria-label="Bounded outcome attribution counts">
+                          {Object.entries(learningOutcomeCategories).slice(0, 6).map(([category, count]) => (
+                            <span key={category}>{category.replace(/-/g, ' ')} <strong>{count}</strong></span>
+                          ))}
+                        </div>
+                      ) : null}
+                      <p className="muted-text">Outcome categories are bounded evidence labels, not final causal proof. They separate execution-cost erasure, likely trade-management loss, and unsupported directional movement where MFE/MAE evidence is available.</p>
 
                       <h3>Learning Signals</h3>
                       <div className="decision-list compact-list">

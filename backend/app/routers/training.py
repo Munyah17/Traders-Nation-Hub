@@ -1,8 +1,8 @@
-import hashlib
 import json
 import re
 import statistics
 import threading
+import time
 import uuid
 from datetime import date, datetime, timezone
 from importlib import metadata as package_metadata
@@ -14,6 +14,16 @@ from pydantic import BaseModel, Field
 from ..db import execute, row, rows
 from ..services.knowledge_base import ingest_file_material, ingest_link_material, ingest_text_material, knowledge_summary, list_knowledge_items
 from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage
+from ..services.model_governance import (
+    backfill_model_registry,
+    build_dataset_manifest,
+    frame_data_hash,
+    list_model_registry,
+    register_model_artifact,
+    register_training_dataset,
+    registry_summary,
+    review_model_artifact,
+)
 from ..services.mt5_bars import import_mt5_bars
 from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
 from ..services.scalp_training import BarrierSpec, ScalpCostModel, evaluate_scalp_models, fit_final_scalp_models, train_scalp_model
@@ -23,6 +33,9 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
+REGISTRY_BACKFILL_INTERVAL_SECONDS = 300
+_registry_backfill_lock = threading.Lock()
+_registry_backfill_at = 0.0
 ALLOWED_INGEST_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq", "mt5"}
 ALLOWED_TRAINING_SOURCES = ALLOWED_INGEST_SOURCES | {"user"}
 ALLOWED_RESEARCH_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "D3", "W1", "D14", "D30", "MN1", "MN3", "MN6"}
@@ -80,6 +93,11 @@ class PredictRequest(BaseModel):
     symbol: str | None = None
     timeframe: str | None = None
     source: str | None = None
+
+
+class ModelReviewRequest(BaseModel):
+    action: str = Field(min_length=1, max_length=80)
+    reason: str = Field(default="", max_length=500)
 
 
 class KnowledgeContextRequest(BaseModel):
@@ -192,6 +210,29 @@ def run_train_job(job_id: str, payload: TrainRequest) -> None:
             include_calendar=payload.include_calendar,
             min_rows=payload.min_rows,
         )
+        governance = {}
+        try:
+            dataset_fingerprint = register_training_dataset(result["dataset_manifest"])
+            registry_id = register_model_artifact(
+                job_id=job_id,
+                artifact_type="directional_research",
+                model_path=result["model_path"],
+                symbol=payload.symbol,
+                timeframe=payload.timeframe,
+                source=payload.source,
+                validation_edge=False,
+                validation_summary={
+                    "validation_edge": False,
+                    "walk_forward_aggregate": (result["metrics"].get("walk_forward") or {}).get("aggregate") or {},
+                    "warning": result["metrics"].get("interpretation_warning") or "",
+                },
+                dataset_fingerprint_value=dataset_fingerprint,
+                manifest={"dataset_manifest": result["dataset_manifest"], "deployment_boundary": "research artifact only"},
+            )
+            governance = {"dataset_fingerprint": dataset_fingerprint, "model_registry_id": registry_id, "status": "shadow_candidate"}
+        except Exception as exc:
+            governance = {"error": f"dataset/model governance registration failed: {str(exc)[:300]}"}
+        result["metrics"]["governance"] = governance
         execute(
             """
             UPDATE training_runs
@@ -204,7 +245,7 @@ def run_train_job(job_id: str, payload: TrainRequest) -> None:
                 result["model_path"], job_id,
             ),
         )
-        update_job(job_id, status="completed", result={"model_path": result["model_path"], "metrics": result["metrics"]}, finished_at=now_iso())
+        update_job(job_id, status="completed", result={"model_path": result["model_path"], "metrics": result["metrics"], "governance": governance}, finished_at=now_iso())
     except Exception as exc:
         message = str(exc)[:2000]
         execute(
@@ -251,7 +292,7 @@ def training_sources() -> dict:
         "sources": DATA_SOURCE_CATALOG,
         "research_timeframes": sorted(ALLOWED_RESEARCH_TIMEFRAMES),
         "execution_note": "MT5 execution supports native chart periods only; D3/D14/D30/MN3/MN6 are research aggregations or holding-horizon labels, not native EA chart timeframes.",
-        "boundary": "The mt5 source uses exported broker bars and is the preferred training source. Yahoo, biquote, Dukascopy, and Stooq remain public/proxy research data and differ from broker execution data.",
+        "boundary": "The mt5 source uses exported broker bars and is the preferred training source. Yahoo, biquote, Dukascopy, and Stooq remain public/proxy research data and differ from broker execution data. User material becomes a training source only when validated timestamped rows are imported; notes, documents, links, and images otherwise remain reference context rather than statistical training data.",
     }
 
 
@@ -279,6 +320,13 @@ def training_status() -> dict:
         "latest_run": public_run(latest) if latest else None,
         "active_jobs": list_jobs(),
         "validation_policy": "Walk-forward evaluation with a horizon-sized gap; no live-trading claim is made from research metrics alone.",
+        "continuous_learning_policy": {
+            "collection": "continuous outcome, execution, shadow-prediction, and market-context capture",
+            "challenger_training": "controlled batch training only after explicit job submission; no naive online updates after individual trades",
+            "promotion": "shadow/research governance requires explicit review; no production model auto-promotion is implemented",
+            "rollback_or_rejection": "rejected and retired artifacts are excluded from automatic latest-artifact inference",
+            "risk_boundary": "learning evidence never relaxes drawdown, catastrophic, break-even, kill-switch, news, or high-impact-event controls",
+        },
     }
 
 
@@ -398,16 +446,6 @@ def scalp_validation_edge(result: dict) -> bool:
     return walk_forward_pass and holdout_pass
 
 
-def frame_data_hash(frame) -> str:
-    hasher = hashlib.sha256()
-    if "timestamp" in frame:
-        hasher.update(frame["timestamp"].astype("int64").to_numpy().tobytes())
-    price_columns = [column for column in ("open", "high", "low", "close", "volume", "tick_volume") if column in frame]
-    if price_columns:
-        hasher.update(frame[price_columns].to_numpy(dtype=float, copy=True).tobytes())
-    return hasher.hexdigest()
-
-
 def write_scalp_shadow_artifact(
     *,
     payload: ScalpTrainRequest,
@@ -455,7 +493,7 @@ def write_scalp_shadow_artifact(
         "created_at": created.isoformat().replace("+00:00", "Z"),
         "training_rows": len(frame),
         "training_scope": "shadow artifact refit only on the pre-holdout frame when a holdout is reserved; validation evidence comes from walk-forward folds and the same pre-holdout training boundary",
-        "data_sha256": frame_data_hash(frame),
+        "data_sha256": frame_data_hash(frame, feature_columns),
         "data_start": frame["timestamp"].iloc[0].isoformat(),
         "data_end": frame["timestamp"].iloc[-1].isoformat(),
         "warning": "Shadow inference only. Never route this artifact directly into live orders without broker-data validation and successful shadow/demo forward evidence.",
@@ -541,6 +579,69 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
         except Exception as exc:
             artifact_error = str(exc)[:500]
             result["shadow_artifact"] = {"execution_mode": "shadow_only", "error": artifact_error}
+        governance = {}
+        try:
+            dataset_manifest = build_dataset_manifest(
+                kind="scalp-triple-barrier",
+                frame=frame,
+                feature_columns=feature_columns,
+                symbol=payload.symbol,
+                timeframe=payload.timeframe,
+                source=payload.source,
+                horizon_bars=payload.max_bars,
+                label_definition="triple-barrier outcome: whether a fixed-direction position is net-profitable after spread, slippage, and commission before stop/target/time expiry",
+                label_version="triple-barrier-net-outcome-v1",
+                validation_method=f"expanding purged walk-forward, purge={payload.max_bars} bars, embargo=0, terminal_holdout={holdout_bars} bars",
+                purge_bars=payload.max_bars,
+                embargo_bars=0,
+                cost_model={
+                    "spread": cost.spread,
+                    "spread_stress": payload.spread_stress or None,
+                    "slippage_price_per_side": cost.slippage_price,
+                    "commission_per_lot": cost.commission_per_lot,
+                    "contract_size": cost.contract_size,
+                    "quote_to_account_rate": cost.quote_to_account_rate,
+                    "round_trip_cost_price": cost.round_trip_cost_price(),
+                },
+                extra={
+                    "stop_atr_mult": payload.stop_atr_mult,
+                    "target_atr_mult": payload.target_atr_mult,
+                    "atr_reference": result.get("atr_reference"),
+                    "holdout_bars": holdout_bars,
+                    "validation_rows_before_holdout": len(validation_frame),
+                },
+            )
+            dataset_fingerprint = register_training_dataset(dataset_manifest)
+            registry_id = register_model_artifact(
+                job_id=job_id,
+                artifact_type="scalp_shadow",
+                model_path=model_path,
+                symbol=payload.symbol,
+                timeframe=payload.timeframe,
+                source=payload.source,
+                validation_edge=bool((result.get("shadow_artifact") or {}).get("validation_edge")),
+                validation_summary={
+                    "validation_edge": bool((result.get("shadow_artifact") or {}).get("validation_edge")),
+                    "expectancy_r": (result.get("out_of_sample") or {}).get("expectancy_r"),
+                    "trades": (result.get("out_of_sample") or {}).get("trades"),
+                    "profit_factor": (result.get("out_of_sample") or {}).get("profit_factor"),
+                    "max_drawdown_r": (result.get("out_of_sample") or {}).get("max_drawdown_r"),
+                    "cost_share_of_gross_profit": (result.get("out_of_sample") or {}).get("cost_share_of_gross_profit"),
+                    "out_of_sample": result.get("out_of_sample") or {},
+                    "holdout": result.get("holdout") or {},
+                    "fragile_edge": bool(result.get("fragile_edge")),
+                },
+                dataset_fingerprint_value=dataset_fingerprint,
+                manifest={"dataset_manifest": dataset_manifest, "deployment_boundary": "shadow-only artifact"},
+            ) if model_path else None
+            governance = {
+                "dataset_fingerprint": dataset_fingerprint,
+                "model_registry_id": registry_id,
+                "status": "shadow_candidate" if registry_id else "artifact_unavailable",
+            }
+        except Exception as exc:
+            governance = {"error": f"dataset/model governance registration failed: {str(exc)[:300]}"}
+        result["governance"] = governance
         metrics_json = json.dumps(jsonable(result))
         config = {"kind": "scalp-train", **payload.model_dump(mode="json")}
         execute(
@@ -661,6 +762,63 @@ def get_job(job_id: str) -> dict:
 def list_runs(limit: int = 20) -> list[dict]:
     limit = max(1, min(100, limit))
     return [public_run(item) for item in rows("SELECT * FROM training_runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def public_dataset_row(item: dict) -> dict:
+    result = dict(item)
+    for field in ("cost_model", "manifest"):
+        try:
+            result[field] = json.loads(result.get(field) or "{}")
+        except ValueError:
+            result[field] = {}
+    return result
+
+
+@router.get("/datasets")
+def list_training_datasets(limit: int = 30) -> dict:
+    limit = max(1, min(100, limit))
+    items = [
+        public_dataset_row(item)
+        for item in rows("SELECT * FROM training_datasets ORDER BY id DESC LIMIT ?", (limit,))
+    ]
+    return {
+        "items": items,
+        "boundary": "Dataset manifests describe reproducibility and label/cost assumptions; they do not prove future profitability.",
+    }
+
+
+def backfill_registry_if_stale() -> None:
+    """Backfill legacy artifacts at most occasionally; normal reads must stay cheap."""
+    global _registry_backfill_at
+    now = time.monotonic()
+    with _registry_backfill_lock:
+        if now - _registry_backfill_at < REGISTRY_BACKFILL_INTERVAL_SECONDS:
+            return
+    backfill_model_registry()
+    with _registry_backfill_lock:
+        _registry_backfill_at = now
+
+
+@router.get("/registry")
+def training_model_registry(limit: int = 50) -> dict:
+    backfill_registry_if_stale()
+    return {
+        "items": list_model_registry(limit=limit),
+        "summary": registry_summary(),
+    }
+
+
+@router.post("/registry/backfill")
+def backfill_training_registry() -> dict:
+    return backfill_model_registry()
+
+
+@router.post("/registry/{model_id}/review")
+def review_training_model(model_id: int, payload: ModelReviewRequest) -> dict:
+    try:
+        return review_model_artifact(model_id, action=payload.action, reason=payload.reason)
+    except ValueError as exc:
+        raise HTTPException(status_code=400 if "not found" not in str(exc) else 404, detail=str(exc)) from exc
 
 
 @router.get("/models")

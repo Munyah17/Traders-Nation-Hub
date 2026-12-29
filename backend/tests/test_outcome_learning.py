@@ -1,0 +1,395 @@
+import json
+import sqlite3
+import tempfile
+import unittest
+from pathlib import Path
+
+import joblib
+import numpy as np
+import pandas as pd
+
+import backend.app.db as db
+from backend.app.routers.ai import analyze_now, latest_reference_bar
+from backend.app.schemas import AnalyzeRequest
+from backend.app.services.ai_outcomes import evaluate_decision, evaluate_pending_outcomes
+from backend.app.services.model_governance import (
+    backfill_model_registry,
+    build_dataset_manifest,
+    register_model_artifact,
+    register_training_dataset,
+    registry_state_for_model_path,
+    registry_summary,
+    review_model_artifact,
+)
+from backend.app.services.scalp_shadow import latest_scalp_model_path, record_scalp_shadow
+from backend.app.services.trade_learning import (
+    classify_round_trip_outcome,
+    linked_shadow_prediction,
+    market_excursions,
+    parse_server_time,
+)
+from backend.app.services.training_pipeline import probability_calibration_report
+
+
+class TempDatabaseCase(unittest.TestCase):
+    def setUp(self):
+        self.tempdir = tempfile.TemporaryDirectory()
+        self.old_data_dir = db.DATA_DIR
+        self.old_database_path = db.DATABASE_PATH
+        db.DATA_DIR = Path(self.tempdir.name)
+        db.DATABASE_PATH = Path(self.tempdir.name) / "test.db"
+        db.init_db()
+
+    def tearDown(self):
+        db.DATA_DIR = self.old_data_dir
+        db.DATABASE_PATH = self.old_database_path
+        self.tempdir.cleanup()
+
+
+class LegacyMigrationTests(unittest.TestCase):
+    def test_existing_database_receives_lineage_columns_and_governance_tables(self):
+        old_data_dir = db.DATA_DIR
+        old_database_path = db.DATABASE_PATH
+        with tempfile.TemporaryDirectory() as tempdir:
+            db.DATA_DIR = Path(tempdir)
+            db.DATABASE_PATH = Path(tempdir) / "legacy.db"
+            conn = sqlite3.connect(db.DATABASE_PATH)
+            conn.execute(
+                """
+                CREATE TABLE ai_decisions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    bot_id INTEGER,
+                    account_id INTEGER,
+                    symbol TEXT NOT NULL DEFAULT '',
+                    timeframe TEXT NOT NULL DEFAULT '',
+                    action TEXT NOT NULL,
+                    confidence REAL NOT NULL DEFAULT 0,
+                    risk_multiplier REAL NOT NULL DEFAULT 1,
+                    rationale TEXT NOT NULL,
+                    payload TEXT NOT NULL DEFAULT '{}',
+                    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute("CREATE TABLE trade_learning_round_trips(id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT)")
+            conn.commit()
+            conn.close()
+            try:
+                db.init_db()
+                conn = sqlite3.connect(db.DATABASE_PATH)
+                ai_columns = {item[1] for item in conn.execute("PRAGMA table_info(ai_decisions)")}
+                learning_columns = {item[1] for item in conn.execute("PRAGMA table_info(trade_learning_round_trips)")}
+                tables = {item[0] for item in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                conn.close()
+                self.assertIn("prediction_target", ai_columns)
+                self.assertIn("reference_price", ai_columns)
+                self.assertIn("outcome_horizon_bars", ai_columns)
+                self.assertIn("mfe_atr", learning_columns)
+                self.assertIn("outcome_category", learning_columns)
+                self.assertIn("training_datasets", tables)
+                self.assertIn("model_registry", tables)
+            finally:
+                db.DATA_DIR = old_data_dir
+                db.DATABASE_PATH = old_database_path
+
+
+class DatasetManifestTests(unittest.TestCase):
+    def test_manifest_identity_is_stable_for_same_inputs(self):
+        frame = pd.DataFrame({
+            "timestamp": pd.date_range("2024-01-01", periods=8, freq="h", tz="UTC"),
+            "open": np.linspace(100, 107, 8),
+            "high": np.linspace(101, 108, 8),
+            "low": np.linspace(99, 106, 8),
+            "close": np.linspace(100.5, 107.5, 8),
+            "volume": [10] * 8,
+            "tick_volume": [10] * 8,
+            "feature": np.linspace(0, 1, 8),
+        })
+        first = build_dataset_manifest(
+            kind="directional-research", frame=frame, feature_columns=["feature"], symbol="XAUUSD",
+            timeframe="M15", source="mt5", horizon_bars=4, label_definition="test label",
+            label_version="v1", validation_method="test validation", purge_bars=4,
+        )
+        second = build_dataset_manifest(
+            kind="directional-research", frame=frame, feature_columns=["feature"], symbol="XAUUSD",
+            timeframe="M15", source="mt5", horizon_bars=4, label_definition="test label",
+            label_version="v1", validation_method="test validation", purge_bars=4,
+        )
+        self.assertEqual(first["fingerprint"], second["fingerprint"])
+        changed = build_dataset_manifest(
+            kind="directional-research", frame=frame, feature_columns=["feature"], symbol="XAUUSD",
+            timeframe="M15", source="mt5", horizon_bars=5, label_definition="test label",
+            label_version="v1", validation_method="test validation", purge_bars=5,
+        )
+        self.assertNotEqual(first["fingerprint"], changed["fingerprint"])
+
+        changed_feature_frame = frame.copy()
+        changed_feature_frame["feature"] = changed_feature_frame["feature"] + 0.5
+        changed_feature = build_dataset_manifest(
+            kind="directional-research", frame=changed_feature_frame, feature_columns=["feature"], symbol="XAUUSD",
+            timeframe="M15", source="mt5", horizon_bars=4, label_definition="test label",
+            label_version="v1", validation_method="test validation", purge_bars=4,
+        )
+        self.assertNotEqual(first["data_sha256"], changed_feature["data_sha256"])
+        self.assertNotEqual(first["fingerprint"], changed_feature["fingerprint"])
+
+
+class CalibrationTests(unittest.TestCase):
+    def test_probability_calibration_reports_bins_and_scores(self):
+        y_true = np.array([0, 0, 1, 1])
+        probabilities = np.array([0.1, 0.2, 0.8, 0.9])
+        report = probability_calibration_report(y_true, probabilities, bins=2)
+        self.assertLess(report["brier_score"], 0.05)
+        self.assertIn("log_loss", report)
+        self.assertTrue(report["bins"])
+        self.assertIn("calibration_error", report)
+
+
+class ModelGovernanceTests(TempDatabaseCase):
+    def test_shadow_champion_review_and_rejection_are_explicit(self):
+        run_id = db.execute(
+            "INSERT INTO training_runs(job_id,status,symbol,timeframe,source) VALUES('job','completed','XAUUSD','M5','mt5')"
+        )
+        artifact_path = Path(self.tempdir.name) / "review-model.joblib"
+        artifact_path.write_bytes(b"artifact")
+        registry_id = register_model_artifact(
+            training_run_id=run_id,
+            job_id="job",
+            artifact_type="scalp_shadow",
+            model_path=str(artifact_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+            validation_summary={"expectancy_r": 0.1},
+        )
+        promoted = review_model_artifact(registry_id, action="promote-shadow-champion", reason="test")
+        self.assertEqual(promoted["status"], "shadow_champion")
+        self.assertEqual(promoted["role"], "champion")
+        self.assertEqual(registry_state_for_model_path(str(artifact_path))["status"], "shadow_champion")
+        rejected = review_model_artifact(registry_id, action="reject", reason="test rejection")
+        self.assertEqual(rejected["status"], "rejected")
+        self.assertIn("shadow/research governance only", rejected["governance_boundary"])
+
+        unproven_path = Path(self.tempdir.name) / "unproven.joblib"
+        unproven_path.write_bytes(b"artifact")
+        unproven_id = register_model_artifact(
+            artifact_type="scalp_shadow",
+            model_path=str(unproven_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=False,
+        )
+        with self.assertRaisesRegex(ValueError, "validation-edge"):
+            review_model_artifact(unproven_id, action="promote-shadow-champion", reason="unproven")
+
+
+    def test_backfill_preserves_registered_dataset_lineage_and_summary_counts(self):
+        run_id = db.execute(
+            "INSERT INTO training_runs(job_id,status,symbol,timeframe,source,model_path) VALUES('job-backfill','completed','XAUUSD','M5','mt5','C:/tmp/model.joblib')"
+        )
+        registry_id = register_model_artifact(
+            training_run_id=run_id,
+            job_id="job-backfill",
+            artifact_type="scalp_shadow",
+            model_path="C:/tmp/model.joblib",
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+            validation_summary={"out_of_sample": {"expectancy_r": 0.1}},
+            dataset_fingerprint_value="dataset-fingerprint",
+            manifest={"dataset_manifest": {"fingerprint": "dataset-fingerprint"}},
+        )
+        self.assertIsNotNone(registry_id)
+        backfill_model_registry()
+        stored = db.row("SELECT * FROM model_registry WHERE model_path='C:/tmp/model.joblib'")
+        self.assertEqual(stored["dataset_fingerprint"], "dataset-fingerprint")
+        self.assertIn("dataset_manifest", stored["manifest"])
+        self.assertIn("out_of_sample", stored["validation_summary"])
+
+        register_training_dataset({
+            "fingerprint": "dataset-fingerprint",
+            "kind": "scalp-triple-barrier",
+            "symbol": "XAUUSD",
+            "timeframe": "M5",
+            "source": "mt5",
+            "horizon_bars": 8,
+            "rows_total": 10,
+            "feature_count": 1,
+            "feature_hash": "feature-hash",
+            "label_definition": "test label",
+            "label_version": "v1",
+            "cost_model": {},
+            "validation_method": "test validation",
+            "purge_bars": 8,
+            "embargo_bars": 0,
+            "data_start": "2024-01-01T00:00:00Z",
+            "data_end": "2024-01-01T01:00:00Z",
+            "data_sha256": "data-hash",
+            "manifest": {},
+        })
+        summary = registry_summary()
+        self.assertEqual(summary["artifacts"], 1)
+        self.assertEqual(summary["datasets"], 1)
+        self.assertIn("latest_dataset_at", summary)
+
+    def test_shadow_champion_is_preferred_and_invalid_champion_fails_closed(self):
+        artifact_path = Path(self.tempdir.name) / "champion.joblib"
+        joblib.dump({"models": {}, "metadata": {"artifact_type": "scalp_shadow"}}, artifact_path)
+        registry_id = register_model_artifact(
+            artifact_type="scalp_shadow",
+            model_path=str(artifact_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+        )
+        review_model_artifact(registry_id, action="promote-shadow-champion", reason="validated in test")
+        self.assertEqual(latest_scalp_model_path("XAUUSD", "M5", "mt5"), str(artifact_path))
+
+        artifact_path.unlink()
+        with self.assertRaisesRegex(RuntimeError, "shadow champion artifact"):
+            latest_scalp_model_path("XAUUSD", "M5", "mt5")
+
+
+class AIDecisionContractTests(TempDatabaseCase):
+    def test_decision_contract_is_immutable_and_outcome_uses_reference_bar(self):
+        reference_end = pd.Timestamp.now(tz="UTC").floor("15min") - pd.Timedelta(minutes=15)
+        stamps = pd.date_range(end=reference_end + pd.Timedelta(minutes=240), periods=24, freq="15min")
+
+        def insert_bar(index: int) -> None:
+            stamp = stamps[index]
+            close = 100.0 + index * 0.25
+            db.execute(
+                "INSERT INTO market_bars(source,symbol,source_symbol,timeframe,timestamp,open,high,low,close) VALUES('mt5','XAUUSD','XAUUSD','M15',?,?,?,?,?)",
+                (stamp.isoformat().replace("+00:00", "Z"), close - 0.1, close + 0.2, close - 0.3, close),
+            )
+
+        for index in range(8):
+            insert_bar(index)
+        conflicting_user_stamp = stamps[7].isoformat().replace("+00:00", "Z")
+        db.execute(
+            "INSERT INTO market_bars(source,symbol,source_symbol,timeframe,timestamp,open,high,low,close) VALUES('user','XAUUSD','XAUUSD','M15',?,?,?,?,?)",
+            (conflicting_user_stamp, 998.9, 999.2, 998.7, 999.0),
+        )
+        result = analyze_now(AnalyzeRequest(symbol="XAUUSD", timeframe="M15", context="growth and liquidity", apply=False))
+        fresh_reference = latest_reference_bar("XAUUSD", "M15")
+        self.assertIsNotNone(fresh_reference)
+        self.assertAlmostEqual(fresh_reference["close"], 101.75)
+        for index in range(8, 24):
+            insert_bar(index)
+        self.assertIn("decision_contract", result)
+        stored = db.row("SELECT * FROM ai_decisions WHERE id=?", (result["id"],))
+        self.assertEqual(stored["prediction_target"], "risk-governor-control")
+        self.assertEqual(stored["execution_owner"], "deterministic-ea")
+        self.assertEqual(stored["reference_source"], "mt5")
+        self.assertAlmostEqual(stored["reference_price"], 101.75)
+        self.assertEqual(stored["applied"], 0)
+
+        evaluation = evaluate_pending_outcomes()
+        self.assertEqual(evaluation["evaluated"], 1)
+        evaluated = db.row("SELECT * FROM ai_decisions WHERE id=?", (result["id"],))
+        self.assertEqual(evaluated["prediction_horizon_bars"], 16)
+        self.assertEqual(evaluated["outcome_horizon_bars"], 16)
+        self.assertAlmostEqual(evaluated["outcome_reference_price"], 101.75)
+        self.assertIsNotNone(evaluated["outcome_return_pct"])
+
+    def test_cost_exceeded_means_cost_consumed_the_directional_edge(self):
+        stamps = pd.date_range("2024-01-01", periods=4, freq="15min", tz="UTC").tz_localize(None)
+        series = [(stamp.to_pydatetime(), close) for stamp, close in zip(stamps, [100.0, 100.1, 100.2, 100.3])]
+        decision = {
+            "created_at": "2024-01-01 00:16:00",
+            "timeframe": "M15",
+            "reference_bar_timestamp": "2024-01-01T00:00:00Z",
+            "prediction_horizon_bars": 2,
+            "expected_round_trip_cost_pct": 0.5,
+            "payload": json.dumps({"ai_bias": "long_only"}),
+        }
+        outcome = evaluate_decision(decision, series, 16)
+        self.assertIsNotNone(outcome)
+        self.assertLess(outcome["outcome_cost_adjusted_return_pct"], 0)
+        self.assertEqual(outcome["outcome_cost_exceeded"], 1)
+
+
+class ShadowPredictionTests(TempDatabaseCase):
+    def test_shadow_prediction_for_model_and_bar_is_immutable(self):
+        prediction = {
+            "model_path": "model-a",
+            "symbol": "XAUUSD",
+            "timeframe": "M15",
+            "source": "mt5",
+            "bar_timestamp": "2024-01-01T10:00:00Z",
+            "probability_long": 0.61,
+            "probability_short": 0.20,
+            "raw_model_signal": "long",
+            "shadow_bias": "long_only",
+            "validation_edge": True,
+            "execution_mode": "shadow_only",
+        }
+        record_scalp_shadow(dict(prediction))
+        changed = dict(prediction, probability_long=0.95, raw_model_signal="abstain", shadow_bias="neutral")
+        record_scalp_shadow(changed)
+        rows_out = db.rows("SELECT * FROM scalp_shadow_predictions WHERE model_path='model-a'")
+        self.assertEqual(len(rows_out), 1)
+        self.assertAlmostEqual(rows_out[0]["probability_long"], 0.61)
+        self.assertEqual(rows_out[0]["raw_signal"], "long")
+        self.assertEqual(rows_out[0]["shadow_bias"], "long_only")
+
+
+class TradeLearningTests(TempDatabaseCase):
+    def test_excursions_shadow_link_and_bounded_attribution(self):
+        for stamp, open_price, high, low, close in [
+            ("2024-01-01T09:45:00Z", 100.0, 101.0, 99.0, 100.5),
+            ("2024-01-01T10:00:00Z", 100.5, 102.0, 99.5, 101.0),
+            ("2024-01-01T10:15:00Z", 101.0, 101.5, 100.2, 101.2),
+        ]:
+            db.execute(
+                "INSERT INTO market_bars(source,symbol,source_symbol,timeframe,timestamp,open,high,low,close) VALUES('mt5','XAUUSD','XAUUSD','M15',?,?,?,?,?)",
+                (stamp, open_price, high, low, close),
+            )
+        open_dt = parse_server_time("2024.01.01 12:00:10")
+        close_dt = parse_server_time("2024.01.01 12:20:00")
+        excursions = market_excursions(
+            "XAUUSD", "M15", open_dt, close_dt, 100.5, "buy", 1.0, server_tz_model="eu-dst"
+        )
+        self.assertTrue(excursions["available"])
+        self.assertAlmostEqual(excursions["mfe_price"], 1.5)
+        self.assertAlmostEqual(excursions["mae_price"], 1.0)
+
+        db.execute(
+            """
+            INSERT INTO scalp_shadow_predictions(
+                model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
+                raw_signal,shadow_bias,payload,created_at
+            ) VALUES('model','XAUUSD','M15','mt5','2024-01-01T09:45:00Z',0.7,0.2,'long','long_only','{}','2024-01-01 10:00:03')
+            """
+        )
+        self.assertEqual(linked_shadow_prediction("XAUUSD", "M15", open_dt, server_tz_model="eu-dst"), 1)
+        for index in range(60):
+            db.execute(
+                """
+                INSERT INTO scalp_shadow_predictions(
+                    model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
+                    raw_signal,shadow_bias,payload,created_at
+                ) VALUES(?,'XAUUSD','M15','mt5','2024-01-01T10:15:00Z',0.7,0.2,'long','long_only','{}',?)
+                """,
+                (f"newer-model-{index}", f"2024-01-01 10:01:{index % 60:02d}"),
+            )
+        self.assertEqual(linked_shadow_prediction("XAUUSD", "M15", open_dt, server_tz_model="eu-dst"), 1)
+
+        classification = classify_round_trip_outcome({
+            "closed": 1,
+            "profit": -5.0,
+            "gross_before_cost": -4.0,
+            "cost_amount": 1.0,
+            "mfe_atr": excursions["mfe_atr"],
+            "mae_atr": excursions["mae_atr"],
+        })
+        self.assertEqual(classification["outcome_category"], "trade-management-candidate")
+        self.assertIn("before blaming direction alone", classification["attribution_reason"])
+
+
+if __name__ == "__main__":
+    unittest.main()

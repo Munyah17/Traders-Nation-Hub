@@ -498,6 +498,7 @@ button.danger:hover:not(:disabled) {
 .training-coverage,
 .training-materials,
 .training-validation,
+.training-registry,
 .training-jobs,
 .training-scalp,
 .training-boundary {
@@ -525,6 +526,7 @@ button.danger:hover:not(:disabled) {
 }
 
 .training-validation .decision-list,
+.training-registry .decision-list,
 .training-jobs .decision-list {
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
 }
@@ -547,8 +549,54 @@ button.danger:hover:not(:disabled) {
 }
 
 .training-validation .decision-list article,
+.training-registry .decision-list article,
 .training-jobs .decision-list article {
   content-visibility: visible;
+}
+
+.registry-actions {
+  margin-top: 10px;
+}
+
+.registry-actions button {
+  min-height: 34px;
+  padding: 7px 10px;
+  font-size: 12px;
+}
+
+.registry-requirement {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.registry-review-form {
+  display: grid;
+  gap: 9px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface-raised);
+}
+
+.registry-review-form label {
+  color: var(--text-strong);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.registry-review-form textarea {
+  min-height: 72px;
+}
+
+.registry-review-form .button-row {
+  margin-top: 0;
+}
+
+.registry-review-form .muted-text {
+  margin: 0;
 }
 
 .training-boundary .check-list {
@@ -1342,7 +1390,8 @@ textarea::placeholder {
   white-space: nowrap;
 }
 
-.training-validation .decision-list .record-heading strong {
+.training-validation .decision-list .record-heading strong,
+.training-registry .decision-list .record-heading strong {
   overflow-wrap: anywhere;
   white-space: normal;
 }
@@ -3975,6 +4024,8 @@ button.danger-outline:hover {
   .app-bottomnav button {
     display: grid;
     flex: 1;
+    grid-template-rows: 20px auto;
+    min-width: 0;
     min-height: 48px;
     padding: 4px 2px;
     place-items: center;
@@ -3990,6 +4041,12 @@ button.danger-outline:hover {
     cursor: pointer;
   }
 
+  .app-bottomnav a > span:not(.menu-lines),
+  .app-bottomnav button > span:not(.menu-lines) {
+    line-height: 1;
+    text-box: trim-both cap alphabetic;
+  }
+
   .app-bottomnav a.active,
   .app-bottomnav a:active {
     color: var(--accent-contrast);
@@ -4002,17 +4059,17 @@ button.danger-outline:hover {
   }
 
   .app-bottomnav .menu-lines {
-    width: 16px;
-    height: 14px;
-    background: linear-gradient(currentColor, currentColor) center / 100% 2px no-repeat;
+    width: 20px;
+    height: 20px;
+    background: linear-gradient(currentColor, currentColor) center / 16px 2px no-repeat;
     box-shadow: none;
   }
 
   .app-bottomnav .menu-lines::before,
   .app-bottomnav .menu-lines::after {
     position: absolute;
-    right: 0;
-    left: 0;
+    right: 2px;
+    left: 2px;
     height: 2px;
     border-radius: 999px;
     background: currentColor;
@@ -4020,11 +4077,11 @@ button.danger-outline:hover {
   }
 
   .app-bottomnav .menu-lines::before {
-    top: 0;
+    top: 4px;
   }
 
   .app-bottomnav .menu-lines::after {
-    bottom: 0;
+    bottom: 4px;
   }
 
   .main {

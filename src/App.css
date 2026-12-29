@@ -1516,12 +1516,28 @@ summary:hover {
 
 .knowledge-context {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
   gap: 12px;
   padding: 12px;
   border: 1px solid var(--border);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
+}
+
+.knowledge-context .field {
+  grid-template-rows: auto 40px auto;
+}
+
+.knowledge-context :is(input, select) {
+  height: 40px;
+  min-height: 40px;
+}
+
+@media (min-width: 1181px) {
+  .knowledge-context {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 .knowledge-input-grid {

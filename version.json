@@ -1,16 +1,24 @@
 {
-  "version": "0.0.55",
+  "version": "0.0.56",
   "increment": "0.0.1",
-  "buildCount": 55,
-  "updatedAt": "2026-12-29T14:18:21.003Z",
+  "buildCount": 56,
+  "updatedAt": "2026-12-29T14:43:05.259Z",
   "history": [
     {
-      "version": "0.0.55",
+      "version": "0.0.56",
       "commit": null,
-      "date": "2026-12-29T14:18:21.003Z",
+      "date": "2026-12-29T14:43:05.259Z",
       "author": "Munyah17",
       "type": "build",
       "summary": "Application build"
+    },
+    {
+      "version": "0.0.55",
+      "commit": "cdba50c",
+      "date": "2026-12-29T16:19:11+02:00",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Add missing sidebar navigation icons"
     },
     {
       "version": "0.0.54",

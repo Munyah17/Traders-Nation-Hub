@@ -44,7 +44,7 @@ const emptyBot = {
 }
 
 const navigation = [
-  { id: 'overview', label: 'Overview', hint: 'System state' },
+  { id: 'overview', label: 'Dashboard', hint: 'System state' },
   { id: 'trading', label: 'Trading', hint: 'Manual control' },
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
   { id: 'trades', label: 'Trades', hint: 'Results & money' },
@@ -63,7 +63,7 @@ const navigation = [
 const pageCopy = {
   overview: {
     eyebrow: 'Operations',
-    title: 'Overview',
+    title: 'Dashboard',
     description: 'Terminal connectivity, execution readiness, and current control-plane state.',
   },
   trading: {

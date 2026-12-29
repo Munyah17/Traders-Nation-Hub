@@ -1850,13 +1850,12 @@ input[type="file"]::file-selector-button {
     grid-template-columns: 1fr;
   }
 
-  .training-coverage,
-  .training-materials,
-  .training-validation,
-  .training-jobs,
-  .training-ingest,
-  .training-model {
-    grid-column: span 6;
+  .training-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .training-layout > * {
+    grid-column: 1 / -1;
   }
 }
 
@@ -2408,8 +2407,15 @@ dialog::backdrop {
   /* key-value pairs are compact content: two per row halves the vertical cost
      of long dashboards; stat cards keep their intrinsic auto-fit sizing so
      evidence copy remains readable instead of being forced into narrow lanes */
+  .training-layout {
+    gap: 14px;
+  }
+
   .readiness-grid,
-  .kv {
+  .kv,
+  .scalp-output .kv,
+  .scalp-control-grid,
+  .training-validation .kv {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 

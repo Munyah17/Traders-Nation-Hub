@@ -3868,26 +3868,24 @@ function App() {
         )}
       </main>
 
-      {tab !== 'trading' && (
-        <nav className="app-bottomnav" aria-label="Quick navigation">
-          {quickNavigation.map((item) => (
-            <a
-              key={item.id}
-              href={item.id === 'overview' ? '/' : `/?tab=${item.id}`}
-              className={tab === item.id ? 'active' : ''}
-              aria-current={tab === item.id ? 'page' : undefined}
-              onClick={(event) => selectTab(item.id, event)}
-            >
-              <NavIcon id={item.id} />
-              <span>{item.id === 'chat' ? 'AI Chat' : item.label}</span>
-            </a>
-          ))}
-          <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open full navigation">
-            <span className="menu-lines" aria-hidden="true" />
-            <span>More</span>
-          </button>
-        </nav>
-      )}
+      <nav className="app-bottomnav" aria-label="Quick navigation">
+        {quickNavigation.map((item) => (
+          <a
+            key={item.id}
+            href={item.id === 'overview' ? '/' : `/?tab=${item.id}`}
+            className={tab === item.id ? 'active' : ''}
+            aria-current={tab === item.id ? 'page' : undefined}
+            onClick={(event) => selectTab(item.id, event)}
+          >
+            <NavIcon id={item.id} />
+            <span>{item.id === 'chat' ? 'AI Chat' : item.label}</span>
+          </a>
+        ))}
+        <button type="button" onClick={() => setSidebarOpen(true)} aria-label="Open full navigation">
+          <span className="menu-lines" aria-hidden="true" />
+          <span>More</span>
+        </button>
+      </nav>
 
       <div className="chat-dock-root">
         <button

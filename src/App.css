@@ -3960,6 +3960,11 @@ button.danger-outline:hover {
 }
 
 @media (max-width: 1180px) {
+  :root {
+    --app-bottomnav-height: calc(60px + env(safe-area-inset-bottom, 0px));
+    --trading-subnav-height: calc(58px + env(safe-area-inset-bottom, 0px));
+  }
+
   .trading-subnav-top {
     display: none;
   }
@@ -3968,7 +3973,7 @@ button.danger-outline:hover {
     position: fixed;
     z-index: 30;
     right: 0;
-    bottom: 0;
+    bottom: var(--app-bottomnav-height);
     left: 0;
     display: flex;
     padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
@@ -3991,11 +3996,11 @@ button.danger-outline:hover {
   }
 
   .trading-page {
-    padding-bottom: 66px;
+    padding-bottom: calc(var(--app-bottomnav-height) + var(--trading-subnav-height) + 8px);
   }
 
   .modify-bar {
-    bottom: 64px;
+    bottom: calc(var(--app-bottomnav-height) + var(--trading-subnav-height) + 8px);
   }
 }
 

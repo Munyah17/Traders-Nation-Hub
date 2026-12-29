@@ -1,16 +1,24 @@
 {
-  "version": "0.0.58",
+  "version": "0.0.59",
   "increment": "0.0.1",
-  "buildCount": 58,
-  "updatedAt": "2026-12-29T15:01:55.797Z",
+  "buildCount": 59,
+  "updatedAt": "2026-12-29T15:04:52.640Z",
   "history": [
     {
-      "version": "0.0.58",
+      "version": "0.0.59",
       "commit": null,
-      "date": "2026-12-29T15:01:55.797Z",
+      "date": "2026-12-29T15:04:52.640Z",
       "author": "Munyah17",
       "type": "build",
       "summary": "Application build"
+    },
+    {
+      "version": "0.0.58",
+      "commit": "98dcd3f",
+      "date": "2026-12-29T17:02:18+02:00",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Center dashboard in mobile navigation"
     },
     {
       "version": "0.0.57",

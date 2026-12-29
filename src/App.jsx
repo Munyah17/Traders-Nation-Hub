@@ -66,6 +66,10 @@ const navigation = [
   { id: 'logs', label: 'Logs', hint: 'Control events' },
 ]
 
+const quickNavigation = ['trading', 'bots', 'overview', 'chat']
+  .map((id) => navigation.find((item) => item.id === id))
+  .filter(Boolean)
+
 const pageCopy = {
   overview: {
     eyebrow: 'Operations',
@@ -3866,7 +3870,7 @@ function App() {
 
       {tab !== 'trading' && (
         <nav className="app-bottomnav" aria-label="Quick navigation">
-          {navigation.filter((item) => ['overview', 'trading', 'bots', 'chat'].includes(item.id)).map((item) => (
+          {quickNavigation.map((item) => (
             <a
               key={item.id}
               href={item.id === 'overview' ? '/' : `/?tab=${item.id}`}

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.57",
+  "version": "0.0.58",
   "increment": "0.0.1",
-  "buildCount": 57,
-  "updatedAt": "2026-12-29T14:59:01.523Z",
+  "buildCount": 58,
+  "updatedAt": "2026-12-29T15:01:55.797Z",
   "history": [
     {
-      "version": "0.0.57",
+      "version": "0.0.58",
       "commit": null,
-      "date": "2026-12-29T14:59:01.523Z",
+      "date": "2026-12-29T15:01:55.797Z",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Application build"
+    },
+    {
+      "version": "0.0.57",
+      "commit": "3d7b7b6",
+      "date": "2026-12-29T16:59:01+02:00",
       "author": "Munyah17",
       "type": "commit",
-      "summary": "Repository commit"
+      "summary": "Add governed self-improvement evidence pipeline"
     },
     {
       "version": "0.0.56",

@@ -353,6 +353,31 @@ CREATE TABLE IF NOT EXISTS trade_learning_daily_reviews (
 CREATE INDEX IF NOT EXISTS idx_trade_learning_daily_day
     ON trade_learning_daily_reviews(day);
 
+CREATE TABLE IF NOT EXISTS knowledge_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    source_uri TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    mime_type TEXT NOT NULL DEFAULT '',
+    sha256 TEXT NOT NULL DEFAULT '',
+    byte_size INTEGER NOT NULL DEFAULT 0,
+    data_role TEXT NOT NULL DEFAULT 'auto',
+    training_use TEXT NOT NULL DEFAULT 'reference',
+    detected_format TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'stored',
+    storage_path TEXT NOT NULL DEFAULT '',
+    extracted_text TEXT NOT NULL DEFAULT '',
+    ingest_report TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_items_created
+    ON knowledge_items(created_at);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_items_use
+    ON knowledge_items(training_use,status);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL

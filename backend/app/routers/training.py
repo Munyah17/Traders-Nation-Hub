@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..db import execute, row, rows
+from ..services.knowledge_base import ingest_file_material, ingest_link_material, ingest_text_material, knowledge_summary, list_knowledge_items
 from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage
 from ..services.mt5_bars import import_mt5_bars
 from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
@@ -22,7 +23,8 @@ router = APIRouter(prefix="/api/training", tags=["training"])
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
-ALLOWED_MARKET_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq", "mt5"}
+ALLOWED_INGEST_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq", "mt5"}
+ALLOWED_TRAINING_SOURCES = ALLOWED_INGEST_SOURCES | {"user"}
 ALLOWED_RESEARCH_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "D3", "W1", "D14", "D30", "MN1", "MN3", "MN6"}
 
 
@@ -78,6 +80,28 @@ class PredictRequest(BaseModel):
     symbol: str | None = None
     timeframe: str | None = None
     source: str | None = None
+
+
+class KnowledgeContextRequest(BaseModel):
+    title: str = Field(default="", max_length=180)
+    data_role: str = "auto"
+    symbol: str = "XAUUSD"
+    timeframe: str = "M15"
+    series_id: str = Field(default="", max_length=80)
+
+
+class KnowledgeTextRequest(KnowledgeContextRequest):
+    content: str = Field(min_length=1, max_length=8_388_608)
+
+
+class KnowledgeFileRequest(KnowledgeContextRequest):
+    filename: str = Field(min_length=1, max_length=180)
+    mime_type: str = Field(default="", max_length=120)
+    content_base64: str = Field(min_length=4, max_length=11_184_656)
+
+
+class KnowledgeLinkRequest(KnowledgeContextRequest):
+    url: str = Field(min_length=8, max_length=1000)
 
 
 def now_iso() -> str:
@@ -194,7 +218,7 @@ def validate_ingest(payload: IngestRequest) -> None:
     validate_research_timeframe(payload.timeframe)
     if not payload.symbol.strip():
         raise HTTPException(status_code=400, detail="symbol is required")
-    unknown = [source for source in payload.market_sources if source not in ALLOWED_MARKET_SOURCES]
+    unknown = [source for source in payload.market_sources if source not in ALLOWED_INGEST_SOURCES]
     if unknown:
         raise HTTPException(status_code=400, detail=f"unsupported market sources: {', '.join(unknown)}")
     if payload.dukascopy_start and payload.dukascopy_end and payload.dukascopy_end < payload.dukascopy_start:
@@ -203,8 +227,8 @@ def validate_ingest(payload: IngestRequest) -> None:
 
 def validate_train(payload: TrainRequest) -> None:
     validate_research_timeframe(payload.timeframe)
-    if payload.source not in ALLOWED_MARKET_SOURCES:
-        raise HTTPException(status_code=400, detail="source must be one of yahoo, biquote, dukascopy, stooq, mt5")
+    if payload.source not in ALLOWED_TRAINING_SOURCES:
+        raise HTTPException(status_code=400, detail="source must be one of user, yahoo, biquote, dukascopy, stooq, mt5")
     if not 4 <= payload.horizon_bars <= 256:
         raise HTTPException(status_code=400, detail="horizon_bars must be between 4 and 256")
     if not 240 <= payload.min_rows <= 100000:
@@ -265,6 +289,61 @@ def ingest_data(payload: IngestRequest) -> dict:
     thread = threading.Thread(target=run_ingest_job, args=(job["id"], payload), daemon=True)
     thread.start()
     return public_job(job)
+
+
+@router.get("/knowledge")
+def knowledge_items(limit: int = 50) -> dict:
+    return {"items": list_knowledge_items(limit=limit), "summary": knowledge_summary()}
+
+
+@router.post("/knowledge/text", status_code=201)
+def knowledge_add_text(payload: KnowledgeTextRequest) -> dict:
+    validate_research_timeframe(payload.timeframe)
+    try:
+        return ingest_text_material(
+            title=payload.title,
+            content=payload.content,
+            data_role=payload.data_role,
+            symbol=payload.symbol,
+            timeframe=payload.timeframe,
+            series_id=payload.series_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/knowledge/file", status_code=201)
+def knowledge_add_file(payload: KnowledgeFileRequest) -> dict:
+    validate_research_timeframe(payload.timeframe)
+    try:
+        return ingest_file_material(
+            title=payload.title,
+            filename=payload.filename,
+            mime_type=payload.mime_type,
+            content_base64=payload.content_base64,
+            data_role=payload.data_role,
+            symbol=payload.symbol,
+            timeframe=payload.timeframe,
+            series_id=payload.series_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/knowledge/link", status_code=201)
+def knowledge_add_link(payload: KnowledgeLinkRequest) -> dict:
+    validate_research_timeframe(payload.timeframe)
+    try:
+        return ingest_link_material(
+            title=payload.title,
+            url=payload.url,
+            data_role=payload.data_role,
+            symbol=payload.symbol,
+            timeframe=payload.timeframe,
+            series_id=payload.series_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def consensus_scalp_thresholds(result: dict) -> dict:
@@ -490,8 +569,8 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
 @router.post("/scalp-train", status_code=202)
 def scalp_train(payload: ScalpTrainRequest) -> dict:
     validate_research_timeframe(payload.timeframe)
-    if payload.source not in ALLOWED_MARKET_SOURCES:
-        raise HTTPException(status_code=400, detail="unsupported market data source")
+    if payload.source not in ALLOWED_TRAINING_SOURCES:
+        raise HTTPException(status_code=400, detail="unsupported training data source")
     job = create_job("scalp-train", payload.model_dump(mode="json"))
     execute(
         """

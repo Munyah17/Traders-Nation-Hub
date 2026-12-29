@@ -147,6 +147,15 @@ DEFAULT_BLS_SERIES = {
 
 DATA_SOURCE_CATALOG = [
     {
+        "id": "user",
+        "name": "User-supplied structured materials",
+        "kind": "local user data",
+        "cost": "free local data supplied by the owner",
+        "coverage": "timestamped market bars, macro/time-series observations, and economic events imported through the ML learning-materials workspace",
+        "status": "implemented",
+        "notes": "Only validated timestamped rows become training features. Documents, notes, links, and images remain reference context unless they contain supported structured tables.",
+    },
+    {
         "id": "mt5",
         "name": "MetaTrader 5 broker bar export",
         "kind": "broker execution data",

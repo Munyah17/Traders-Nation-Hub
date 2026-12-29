@@ -1,16 +1,24 @@
 {
-  "version": "0.0.60",
+  "version": "0.0.61",
   "increment": "0.0.1",
-  "buildCount": 60,
-  "updatedAt": "2026-12-29T17:30:05.370Z",
+  "buildCount": 61,
+  "updatedAt": "2026-12-29T22:58:40.852Z",
   "history": [
     {
-      "version": "0.0.60",
+      "version": "0.0.61",
       "commit": null,
-      "date": "2026-12-29T17:30:05.370Z",
+      "date": "2026-12-29T22:58:40.852Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.60",
+      "commit": "bbf52cd",
+      "date": "2026-12-29T19:30:05+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Test educational ML material remains reference-only"
     },
     {
       "version": "0.0.59",

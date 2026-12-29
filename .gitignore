@@ -20,6 +20,9 @@ __pycache__/
 *.ex5
 tester_runs/
 
+# Vercel local project link metadata
+.vercel
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

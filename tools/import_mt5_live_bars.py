@@ -15,7 +15,9 @@ from pathlib import Path
 
 import MetaTrader5 as mt5
 
-from mt5_server_time import server_epoch_to_utc_iso
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from backend.app.services.synthetic_instruments import classify_symbol  # noqa: E402
+from mt5_server_time import server_epoch_to_utc_iso  # noqa: E402
 
 TERMINAL = r"C:\Program Files\MetaTrader 5\terminal64.exe"
 DEFAULT_DB = Path(__file__).resolve().parents[1] / "backend" / "data" / "moneymore.db"
@@ -57,6 +59,20 @@ def parse_utc_date(value: str) -> datetime:
     return datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=timezone.utc)
 
 
+def ensure_market_bar_spread_columns(conn: sqlite3.Connection) -> None:
+    """Small additive migration for running this importer before the backend starts."""
+    columns = {item[1] for item in conn.execute("PRAGMA table_info(market_bars)")}
+    migrations = [
+        ("spread_points", "ALTER TABLE market_bars ADD COLUMN spread_points REAL"),
+        ("spread_price", "ALTER TABLE market_bars ADD COLUMN spread_price REAL"),
+        ("point_size", "ALTER TABLE market_bars ADD COLUMN point_size REAL"),
+        ("spread_provenance", "ALTER TABLE market_bars ADD COLUMN spread_provenance TEXT NOT NULL DEFAULT 'unavailable'"),
+    ]
+    for column, statement in migrations:
+        if column not in columns:
+            conn.execute(statement)
+
+
 def copy_rates_range_chunked(symbol: str, mt5_timeframe: int, start: datetime, end: datetime, chunk_days: int) -> list:
     """Copy a long range in overlapping chunks because the terminal rejects very large ranges."""
     rows_by_time = {}
@@ -95,6 +111,8 @@ def import_series(
     mt5_timeframe, minutes = TIMEFRAMES[timeframe]
     if not mt5.symbol_select(symbol, True):
         raise RuntimeError(f"symbol_select failed for {symbol}")
+    symbol_info = mt5.symbol_info(symbol)
+    point_size = float(symbol_info.point) if symbol_info is not None and float(symbol_info.point) > 0 else None
     if start_date is not None:
         rates = copy_rates_range_chunked(symbol, mt5_timeframe, start_date, end_date or datetime.now(timezone.utc), chunk_days)
     else:
@@ -109,6 +127,8 @@ def import_series(
         server_ts = int(rate["time"])
         if server_ts >= current_bar_start:
             continue
+        spread_points = float(rate["spread"]) if "spread" in (rate.dtype.names or ()) else None
+        spread_price = spread_points * point_size if spread_points is not None and point_size else None
         records.append(
             (
                 "mt5",
@@ -122,6 +142,10 @@ def import_series(
                 float(rate["close"]),
                 float(rate["real_volume"]),
                 float(rate["tick_volume"]),
+                spread_points,
+                spread_price,
+                point_size,
+                "observed" if spread_price is not None else "observed-points-unpriced" if spread_points is not None else "unavailable",
             )
         )
     if len(records) < 100:
@@ -130,9 +154,18 @@ def import_series(
     before = conn.total_changes
     conn.executemany(
         """
-        INSERT OR IGNORE INTO market_bars(
-            source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+        INSERT INTO market_bars(
+            source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume,
+            spread_points,spread_price,point_size,spread_provenance
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(source,symbol,timeframe,timestamp) DO UPDATE SET
+            spread_points=COALESCE(excluded.spread_points,market_bars.spread_points),
+            spread_price=COALESCE(excluded.spread_price,market_bars.spread_price),
+            point_size=COALESCE(excluded.point_size,market_bars.point_size),
+            spread_provenance=CASE
+                WHEN excluded.spread_points IS NOT NULL OR excluded.spread_price IS NOT NULL THEN excluded.spread_provenance
+                ELSE market_bars.spread_provenance
+            END
         """,
         records,
     )
@@ -165,7 +198,14 @@ def main() -> int:
 
     if args.bars < 200 or args.bars > 100000:
         sys.exit("FAIL: --bars must be between 200 and 100000")
-    symbols = [item.strip().upper() for item in args.symbols.split(",") if item.strip()]
+    symbols = []
+    for item in args.symbols.split(","):
+        item = item.strip()
+        if not item:
+            continue
+        # Ticker-style names are normalized; names with spaces/punctuation
+        # (e.g. "Volatility 75 Index") must keep their exact broker case.
+        symbols.append(item.upper() if item.isalnum() else item)
     timeframes = [item.strip().upper() for item in args.timeframes.split(",") if item.strip()]
     unknown = [item for item in timeframes if item not in TIMEFRAMES]
     if not symbols or not timeframes or unknown:
@@ -183,12 +223,19 @@ def main() -> int:
             fixed_gmt_offset = args.server_gmt_offset_hours
             server_tz = "fixed"
         offset = fixed_gmt_offset * 3600 if server_tz == "fixed" else infer_server_offset(symbols[0])
+        if server_tz == "eu-dst" and all(classify_symbol(symbol) is not None for symbol in symbols):
+            # 24/7 synthetic feeds have no session clock to model; hold the
+            # inferred current offset fixed instead of applying a DST calendar.
+            server_tz = "fixed"
+            fixed_gmt_offset = offset // 3600
+            print("note: synthetic symbols detected; using fixed inferred GMT offset for historical UTC conversion")
         start_date = parse_utc_date(args.start_date) if args.start_date else None
         end_date = parse_utc_date(args.end_date) if args.end_date else None
         if args.chunk_days < 1 or args.chunk_days > 366:
             sys.exit("FAIL: --chunk-days must be between 1 and 366")
         conn = sqlite3.connect(args.db)
         try:
+            ensure_market_bar_spread_columns(conn)
             results = []
             for symbol in symbols:
                 for timeframe in timeframes:

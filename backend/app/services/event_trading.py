@@ -191,7 +191,12 @@ def parse_bot_symbols(bot: dict) -> list[str]:
 
 
 def affected_bot_symbols(bot: dict) -> list[str]:
-    return [symbol for symbol in parse_bot_symbols(bot) if usd_sensitive_symbol(symbol)]
+    from .synthetic_instruments import is_synthetic_symbol
+
+    return [
+        symbol for symbol in parse_bot_symbols(bot)
+        if usd_sensitive_symbol(symbol) and not is_synthetic_symbol(symbol)
+    ]
 
 
 def approval_for_event(bot_id: int, event: dict) -> dict | None:

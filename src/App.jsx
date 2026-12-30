@@ -2261,7 +2261,7 @@ function App() {
               </div>
               <div className="form-row">
                 <Field label="Environment"><select name="account-environment" autoComplete="off" value={accountForm.environment} onChange={(e) => setAccountForm({ ...accountForm, environment: e.target.value })}><option>demo</option><option>live</option></select></Field>
-                <Field label="Broker Type"><select name="broker-type" autoComplete="off" value={accountForm.broker_type} onChange={(e) => setAccountForm({ ...accountForm, broker_type: e.target.value })}><option>auto</option><option>deriv</option><option>metals</option><option>forex</option></select></Field>
+                <Field label="Broker Type"><select name="broker-type" autoComplete="off" value={accountForm.broker_type} onChange={(e) => setAccountForm({ ...accountForm, broker_type: e.target.value })}><option>auto</option><option>deriv</option><option>weltrade</option><option>metals</option><option>forex</option></select></Field>
               </div>
               <Field label="Terminal Path"><input name="terminal-path" autoComplete="off" spellCheck={false} value={accountForm.terminal_path} onChange={(e) => setAccountForm({ ...accountForm, terminal_path: e.target.value })} /></Field>
               <Field label="Terminal Data Path"><input name="terminal-data-path" autoComplete="off" spellCheck={false} value={accountForm.data_path} onChange={(e) => setAccountForm({ ...accountForm, data_path: e.target.value })} /></Field>
@@ -2301,6 +2301,9 @@ function App() {
                         {eaBridgeState(bot) && <Pill tone={eaBridgeState(bot).tone}>{eaBridgeState(bot).text}</Pill>}
                       </div>
                       <p translate="no">{bot.symbols.join(' · ')} — {bot.timeframe} · {bot.strategy_mode || 'adaptive'}</p>
+                      {bot.symbol_profile?.notes?.map((note) => (
+                        <p key={note} className="muted-text"><small>{note}</small></p>
+                      ))}
                       <div className="metric-strip" role="group" aria-label="Bot risk limits">
                         <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
                         <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>

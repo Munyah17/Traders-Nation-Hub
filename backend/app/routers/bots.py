@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from ..db import execute, get_setting, row, rows
 from ..schemas import BotIn, BotPatch
 from ..services.control_plane import bot_runtime, write_bot_control, write_bot_control_preserving
+from ..services.synthetic_instruments import symbols_profile
 
 router = APIRouter(prefix="/api/bots", tags=["bots"])
 
@@ -126,6 +127,7 @@ def public_bot(bot: dict, *, with_runtime: bool = False) -> dict:
     result["ai_enabled"] = bool(result.get("ai_enabled"))
     result["volatile_events_enabled"] = bool(result.get("volatile_events_enabled"))
     result["micro_scalp_ack"] = bool(result.get("micro_scalp_ack"))
+    result["symbol_profile"] = symbols_profile(result["symbols"])
     if with_runtime:
         result["runtime"] = bot_runtime(bot)
     return result

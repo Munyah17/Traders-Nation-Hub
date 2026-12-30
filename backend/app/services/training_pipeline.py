@@ -7,7 +7,11 @@ from typing import Any
 import joblib
 import numpy as np
 import pandas as pd
-import talib
+
+try:
+    import talib
+except ImportError:
+    talib = None
 from sklearn.base import clone
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.impute import SimpleImputer
@@ -24,7 +28,12 @@ from .model_governance import build_dataset_manifest, registry_state_for_model_p
 MODEL_DIR = DATA_DIR / "models"
 RANDOM_STATE = 42
 
-CANDLESTICK_PATTERNS = {
+def _require_talib() -> None:
+    if talib is None:
+        raise RuntimeError("TA-Lib is not installed; technical and candlestick features are unavailable")
+
+
+CANDLESTICK_PATTERNS = {} if talib is None else {
     "hammer": talib.CDLHAMMER,
     "inverted_hammer": talib.CDLINVERTEDHAMMER,
     "engulfing": talib.CDLENGULFING,
@@ -51,6 +60,8 @@ LEAKAGE_NOTE = (
 
 
 def jsonable(value: Any) -> Any:
+    if isinstance(value, (pd.Timestamp, datetime)):
+        return value.isoformat()
     if isinstance(value, dict):
         return {str(key): jsonable(item) for key, item in value.items()}
     if isinstance(value, (list, tuple)):
@@ -71,7 +82,7 @@ def jsonable(value: Any) -> Any:
 def load_bars(symbol: str, timeframe: str, source: str) -> pd.DataFrame:
     data = rows(
         """
-        SELECT timestamp,open,high,low,close,volume,tick_volume
+        SELECT timestamp,open,high,low,close,volume,tick_volume,spread_points,spread_price,point_size,spread_provenance
         FROM market_bars
         WHERE symbol=? AND timeframe=? AND source=?
         ORDER BY timestamp
@@ -82,7 +93,7 @@ def load_bars(symbol: str, timeframe: str, source: str) -> pd.DataFrame:
         raise RuntimeError(f"no stored {source} bars for {symbol} {timeframe}; run data ingestion first")
     frame = pd.DataFrame(data)
     frame["timestamp"] = pd.to_datetime(frame["timestamp"], utc=True, errors="coerce")
-    for column in ("open", "high", "low", "close", "volume", "tick_volume"):
+    for column in ("open", "high", "low", "close", "volume", "tick_volume", "spread_points", "spread_price", "point_size"):
         frame[column] = pd.to_numeric(frame[column], errors="coerce")
     frame = frame.dropna(subset=["timestamp", "open", "high", "low", "close"])
     frame = frame.drop_duplicates(subset=["timestamp"], keep="last").sort_values("timestamp").reset_index(drop=True)
@@ -94,6 +105,7 @@ def load_bars(symbol: str, timeframe: str, source: str) -> pd.DataFrame:
 
 
 def add_technical_features(frame: pd.DataFrame) -> pd.DataFrame:
+    _require_talib()
     result = frame.copy()
     open_values = result["open"].to_numpy(dtype=float)
     high = result["high"].to_numpy(dtype=float)

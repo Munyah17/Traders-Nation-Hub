@@ -110,10 +110,11 @@ void ExportSeries(const string symbol, const string timeframe_name)
       Manifest(filename, symbol, timeframe_name, 0, "", "", "file_open_" + IntegerToString(GetLastError()));
       return;
      }
-   FileWriteString(handle, "symbol,timeframe,time_server,time_utc_estimate,open,high,low,close,volume,tick_volume,spread,server_gmt_offset_seconds\n");
+   FileWriteString(handle, "symbol,timeframe,time_server,time_utc_estimate,open,high,low,close,volume,tick_volume,spread,point,digits,server_gmt_offset_seconds\n");
    datetime current_open = iTime(symbol, tf, 0);
    datetime oldest_allowed = TimeTradeServer() - (datetime)MathMax(1, InpBarYears) * 365 * 86400;
    int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
    int written = 0;
    string first_bar = "";
    string last_bar = "";
@@ -133,6 +134,8 @@ void ExportSeries(const string symbol, const string timeframe_name)
                       + DoubleToString((double)rates[i].real_volume, 0) + ","
                       + IntegerToString(rates[i].tick_volume) + ","
                       + IntegerToString(rates[i].spread) + ","
+                      + DoubleToString(point, 10) + ","
+                      + IntegerToString(digits) + ","
                       + IntegerToString(offset) + "\n");
       if(first_bar == "" || stamp < first_bar)
          first_bar = stamp;

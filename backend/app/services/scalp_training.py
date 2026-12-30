@@ -45,6 +45,11 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
+
+try:
+    import talib
+except ImportError:
+    talib = None
 from sklearn.base import clone
 from sklearn.calibration import CalibratedClassifierCV
 from sklearn.ensemble import HistGradientBoostingClassifier
@@ -89,7 +94,7 @@ class ScalpCostModel:
 
 @dataclass(frozen=True)
 class BarrierSpec:
-    """Triple-barrier definition in price units relative to the entry."""
+    """Legacy fixed-price triple-barrier definition relative to the entry."""
 
     stop_distance: float
     target_distance: float
@@ -100,6 +105,189 @@ class BarrierSpec:
             raise ValueError("barrier distances must be positive")
         if self.max_bars < 1:
             raise ValueError("max_bars must be at least 1")
+
+
+SCALP_LABEL_V1 = "scalp-triple-barrier-fixed-close-v1"
+SCALP_LABEL_V2 = "scalp-triple-barrier-dynamic-atr-next-open-v2"
+CALIBRATION_METHOD_V2 = "time-tail-isotonic-no-refit-v1"
+
+
+@dataclass(frozen=True)
+class DynamicBarrierSpec:
+    """Execution-aligned triple-barrier definition using decision-bar ATR.
+
+    The decision bar is the last closed bar. Entry is approximated at the next bar's
+    open. Stop and target distances are recalculated for every candidate entry from
+    that decision bar's ATR, matching the EA's dynamic ATR risk logic more closely
+    than a fixed dataset-wide price distance.
+    """
+
+    stop_atr_mult: float
+    target_atr_mult: float
+    max_bars: int
+    atr_column: str = "atr_14"
+    entry_timing: str = "next_open"
+    expected_bar_minutes: float = 0.0
+    max_gap_multiplier: float = 1.5
+    label_version: str = SCALP_LABEL_V2
+
+    def validate(self) -> None:
+        if self.stop_atr_mult <= 0 or self.target_atr_mult <= 0:
+            raise ValueError("ATR barrier multipliers must be positive")
+        if self.max_bars < 1:
+            raise ValueError("max_bars must be at least 1")
+        if self.entry_timing != "next_open":
+            raise ValueError("only next_open entry timing is supported for scalp label v2")
+        if self.max_gap_multiplier < 1.0:
+            raise ValueError("max_gap_multiplier must be at least 1")
+
+
+def ensure_atr_column(frame: pd.DataFrame, atr_column: str = "atr_14") -> pd.DataFrame:
+    if atr_column in frame:
+        return frame
+    if talib is None:
+        raise RuntimeError("TA-Lib is not installed; ATR features are unavailable")
+    result = frame.copy()
+    high = result["high"].to_numpy(dtype=float)
+    low = result["low"].to_numpy(dtype=float)
+    close = result["close"].to_numpy(dtype=float)
+    result[atr_column] = talib.ATR(high, low, close, timeperiod=14)
+    return result
+
+
+def fixed_non_spread_cost_price(cost: ScalpCostModel) -> float:
+    commission_price = 0.0
+    if cost.contract_size > 0 and cost.quote_to_account_rate > 0:
+        commission_price = cost.commission_per_lot / (cost.contract_size * cost.quote_to_account_rate)
+    return 2.0 * cost.slippage_price + commission_price
+
+
+def triple_barrier_outcomes_v2(
+    frame: pd.DataFrame,
+    side: int,
+    barriers: DynamicBarrierSpec,
+    cost: ScalpCostModel,
+) -> pd.DataFrame:
+    """Simulate execution-aware fixed-barrier trades for scalp label v2.
+
+    The decision timestamp is bar ``i`` after that bar has closed. Entry occurs at the
+    open of bar ``i+1``. Stop/target distances are decision-bar ATR multiplied by the
+    configured EA-style multipliers. Observed spread_price on the entry bar is used
+    when available; otherwise the explicitly configured fallback spread is used and
+    provenance is recorded as configured-fallback.
+
+    Rows whose entry or holding horizon crosses an abnormally large timestamp gap are
+    skipped because a fixed-barrier OHLC simulation cannot honestly represent session
+    flattening or weekend gap behavior. The conservative same-bar stop-first rule is
+    preserved.
+    """
+    barriers.validate()
+    if side not in (1, -1):
+        raise ValueError("side must be +1 (long) or -1 (short)")
+    frame = ensure_atr_column(frame, barriers.atr_column).reset_index(drop=True)
+    high = frame["high"].to_numpy(dtype=float)
+    low = frame["low"].to_numpy(dtype=float)
+    open_values = frame["open"].to_numpy(dtype=float)
+    close = frame["close"].to_numpy(dtype=float)
+    atr = pd.to_numeric(frame[barriers.atr_column], errors="coerce").to_numpy(dtype=float)
+    spread_price = (
+        pd.to_numeric(frame["spread_price"], errors="coerce").to_numpy(dtype=float)
+        if "spread_price" in frame else np.full(len(frame), np.nan)
+    )
+    timestamps = frame["timestamp"] if "timestamp" in frame else pd.Series(pd.NaT, index=frame.index)
+    n = len(frame)
+    non_spread_cost = fixed_non_spread_cost_price(cost)
+    max_gap_minutes = barriers.expected_bar_minutes * barriers.max_gap_multiplier if barriers.expected_bar_minutes > 0 else 0.0
+
+    def abnormal_gap(left_index: int, right_index: int) -> bool:
+        if not max_gap_minutes or pd.isna(timestamps.iloc[left_index]) or pd.isna(timestamps.iloc[right_index]):
+            return False
+        minutes = (timestamps.iloc[right_index] - timestamps.iloc[left_index]).total_seconds() / 60.0
+        return minutes > max_gap_minutes
+
+    records = []
+    skipped_entry_gap = 0
+    skipped_horizon_gap = 0
+    skipped_invalid_atr = 0
+    for i in range(0, n - barriers.max_bars):
+        entry_index = i + 1
+        end = i + barriers.max_bars
+        if entry_index >= n or end >= n:
+            continue
+        decision_atr = atr[i]
+        entry = open_values[entry_index]
+        if not np.isfinite(decision_atr) or decision_atr <= 0 or not np.isfinite(entry) or entry <= 0:
+            skipped_invalid_atr += 1
+            continue
+        if abnormal_gap(i, entry_index):
+            skipped_entry_gap += 1
+            continue
+        stop_distance = decision_atr * barriers.stop_atr_mult
+        target_distance = decision_atr * barriers.target_atr_mult
+        observed_spread = spread_price[entry_index] if entry_index < len(spread_price) else np.nan
+        spread_used = float(observed_spread) if np.isfinite(observed_spread) and observed_spread >= 0 else float(cost.spread)
+        spread_provenance = "observed" if np.isfinite(observed_spread) and observed_spread >= 0 else "configured-fallback"
+        round_trip_cost = spread_used + non_spread_cost
+        hit = "time"
+        exit_price = close[end]
+        bars_held = end - i
+        crossed_gap = False
+        for j in range(entry_index, end + 1):
+            if j > entry_index and abnormal_gap(j - 1, j):
+                crossed_gap = True
+                break
+            if side == 1:
+                stop_hit = low[j] <= entry - stop_distance
+                target_hit = high[j] >= entry + target_distance
+            else:
+                stop_hit = high[j] >= entry + stop_distance
+                target_hit = low[j] <= entry - target_distance
+            if stop_hit and target_hit:
+                hit = "stop"
+                exit_price = entry - side * stop_distance
+                bars_held = j - i
+                break
+            if stop_hit:
+                hit = "stop"
+                exit_price = entry - side * stop_distance
+                bars_held = j - i
+                break
+            if target_hit:
+                hit = "target"
+                exit_price = entry + side * target_distance
+                bars_held = j - i
+                break
+        if crossed_gap:
+            skipped_horizon_gap += 1
+            continue
+        gross_price = side * (exit_price - entry)
+        net_price = gross_price - round_trip_cost
+        records.append({
+            "bar_index": i,
+            "entry_bar_index": entry_index,
+            "timestamp": timestamps.iloc[i] if "timestamp" in frame else i,
+            "entry_timestamp": timestamps.iloc[entry_index] if "timestamp" in frame else entry_index,
+            "hit": hit,
+            "bars_held": bars_held,
+            "entry_price": float(entry),
+            "atr_at_decision": float(decision_atr),
+            "stop_distance": float(stop_distance),
+            "target_distance": float(target_distance),
+            "spread_price": float(spread_used),
+            "spread_provenance": spread_provenance,
+            "gross_price": gross_price,
+            "cost_price": round_trip_cost,
+            "cost_r": round_trip_cost / stop_distance,
+            "net_price": net_price,
+            "net_r": net_price / stop_distance,
+            "gross_r": gross_price / stop_distance,
+        })
+    result = pd.DataFrame(records)
+    result.attrs["skipped_entry_gap"] = skipped_entry_gap
+    result.attrs["skipped_horizon_gap"] = skipped_horizon_gap
+    result.attrs["skipped_invalid_atr"] = skipped_invalid_atr
+    result.attrs["label_version"] = barriers.label_version
+    return result
 
 
 def triple_barrier_outcomes(
@@ -166,8 +354,14 @@ def triple_barrier_outcomes(
             "timestamp": frame["timestamp"].iloc[i] if "timestamp" in frame else i,
             "hit": hit,
             "bars_held": bars_held,
+            "entry_price": float(entry),
+            "stop_distance": float(barriers.stop_distance),
+            "target_distance": float(barriers.target_distance),
+            "spread_price": float(cost.spread),
+            "spread_provenance": "configured-fixed",
             "gross_price": gross_price,
             "cost_price": round_trip_cost,
+            "cost_r": round_trip_cost / barriers.stop_distance,
             "net_price": net_price,
             "net_r": net_price / barriers.stop_distance,
             "gross_r": gross_price / barriers.stop_distance,
@@ -219,11 +413,20 @@ def performance_report(
     drawdowns = running_peak - np.concatenate(([0.0], cumulative))
     max_dd_r = float(drawdowns.max()) if len(drawdowns) else 0.0
 
-    total_cost_currency = cost_per_trade_currency * len(outcomes)
+    if "cost_r" in outcomes:
+        cost_r_values = pd.to_numeric(outcomes["cost_r"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        total_cost_currency = float(cost_r_values.sum() * risk_per_trade_currency)
+        mean_cost_r = float(cost_r_values.mean()) if len(cost_r_values) else None
+    else:
+        total_cost_currency = cost_per_trade_currency * len(outcomes)
+        mean_cost_r = cost_per_trade_currency / risk_per_trade_currency if risk_per_trade_currency else None
     cost_share = (
         total_cost_currency / (gross_profit_r * risk_per_trade_currency)
         if gross_profit_r > 0 else None
     )
+    spread_provenance_counts = {}
+    if "spread_provenance" in outcomes:
+        spread_provenance_counts = outcomes["spread_provenance"].fillna("unknown").value_counts().to_dict()
     return {
         "label": label,
         "trades": int(len(outcomes)),
@@ -239,7 +442,8 @@ def performance_report(
         "max_drawdown_currency": max_dd_r * risk_per_trade_currency,
         "total_net_r": float(cumulative[-1]) if len(cumulative) else 0.0,
         "cost_share_of_gross_profit": cost_share,
-        "cost_per_trade_r": cost_per_trade_currency / risk_per_trade_currency if risk_per_trade_currency else None,
+        "cost_per_trade_r": mean_cost_r,
+        "spread_provenance_counts": spread_provenance_counts,
         "oos_sample_size": int(len(outcomes)),
         "barrier_hit_counts": outcomes["hit"].value_counts().to_dict(),
     }
@@ -271,6 +475,20 @@ def purged_walk_forward_splits(
             splits.append((train_index, test_index))
         start += test_size
     return splits
+
+
+def scalp_model_spec() -> dict:
+    """Explicit algorithm/hyperparameter lineage for the fixed v2 scalp classifier."""
+    return {
+        "algorithm": "sklearn.pipeline.Pipeline[SimpleImputer(median), StandardScaler, HistGradientBoostingClassifier]",
+        "hyperparameters": {
+            "max_iter": 120,
+            "learning_rate": 0.07,
+            "min_samples_leaf": 40,
+            "l2_regularization": 2.0,
+        },
+        "random_seed": RANDOM_STATE,
+    }
 
 
 def scalp_classifier() -> Pipeline:
@@ -310,8 +528,9 @@ def fit_timeaware_calibrator(
     raw_scores = model.predict_proba(X_cal)[:, 1]
     calibrator = IsotonicRegression(out_of_bounds="clip", y_min=0.0, y_max=1.0)
     calibrator.fit(raw_scores, y_cal)
-    # final model sees all training data; calibration maps its raw scores
-    model.fit(X_train, y_train)
+    # Keep the exact base model that produced the calibration scores. Refitting the
+    # model on all rows after fitting the calibrator would invalidate the probability
+    # mapping and can collapse calibrated outputs into a nearly constant value.
     return model, calibrator
 
 
@@ -371,12 +590,30 @@ def combine_directional_trades(trade_frames: list[pd.DataFrame]) -> pd.DataFrame
 
 
 def reprice_trades_for_cost(trades: pd.DataFrame, *, base_cost: ScalpCostModel, stressed_cost: ScalpCostModel, stop_distance: float) -> pd.DataFrame:
-    """Re-net fixed round-trip trades under a different cost assumption."""
+    """Re-net fixed round-trip trades under a different cost assumption.
+
+    v2 outcomes carry per-trade stop_distance/cost_price because ATR barriers and
+    observed spread vary by row. v1 legacy outcomes fall back to the scalar distance.
+    """
     adjusted = trades.copy()
     if len(adjusted):
-        extra_cost_price = stressed_cost.round_trip_cost_price() - base_cost.round_trip_cost_price()
+        non_spread_delta = (
+            (stressed_cost.round_trip_cost_price() - stressed_cost.spread)
+            - (base_cost.round_trip_cost_price() - base_cost.spread)
+        )
+        if "spread_price" in adjusted:
+            base_spread = pd.to_numeric(adjusted["spread_price"], errors="coerce").fillna(base_cost.spread)
+        else:
+            base_spread = pd.Series(base_cost.spread, index=adjusted.index, dtype=float)
+        target_spread = np.maximum(float(stressed_cost.spread), base_spread.to_numpy(dtype=float))
+        extra_cost_price = (target_spread - base_spread.to_numpy(dtype=float)) + non_spread_delta
         adjusted["net_price"] = adjusted["net_price"] - extra_cost_price
-        adjusted["net_r"] = adjusted["net_price"] / stop_distance
+        if "cost_price" in adjusted:
+            adjusted["cost_price"] = adjusted["cost_price"] + extra_cost_price
+        distances = pd.to_numeric(adjusted["stop_distance"], errors="coerce").replace(0, np.nan) if "stop_distance" in adjusted else pd.Series(stop_distance, index=adjusted.index, dtype=float)
+        adjusted["net_r"] = adjusted["net_price"] / distances
+        if "cost_price" in adjusted:
+            adjusted["cost_r"] = adjusted["cost_price"] / distances
     return adjusted
 
 
@@ -544,6 +781,35 @@ def cost_currency_per_trade(cost: ScalpCostModel, risk_price_distance: float, ri
     volume, so this stays proportional: cost_r x risk currency."""
     cost_r = cost.round_trip_cost_price() / risk_price_distance if risk_price_distance > 0 else 0.0
     return cost_r * risk_per_trade_currency
+
+
+def probability_quality_summary(raw: np.ndarray, calibrated: np.ndarray) -> dict:
+    """Compact diagnostics used to detect collapsed or degenerate probability outputs."""
+    raw = np.asarray(raw, dtype=float)
+    calibrated = np.asarray(calibrated, dtype=float)
+
+    def summarize(values: np.ndarray) -> dict:
+        finite = values[np.isfinite(values)]
+        if not len(finite):
+            return {"min": None, "mean": None, "max": None, "unique": 0, "range": None}
+        rounded = np.round(finite, 9)
+        return {
+            "min": float(finite.min()),
+            "mean": float(finite.mean()),
+            "max": float(finite.max()),
+            "unique": int(len(np.unique(rounded))),
+            "range": float(finite.max() - finite.min()),
+        }
+
+    raw_summary = summarize(raw)
+    calibrated_summary = summarize(calibrated)
+    return {
+        "raw": raw_summary,
+        "calibrated": calibrated_summary,
+        "degenerate_calibrated": bool(
+            calibrated_summary["unique"] <= 2 or (calibrated_summary["range"] is not None and calibrated_summary["range"] < 0.005)
+        ) if len(calibrated) else True,
+    }
 
 
 def fit_final_scalp_models(
@@ -745,5 +1011,319 @@ def train_scalp_model(
             "All figures are net of modeled costs and out-of-sample only. Positive expectancy here is a "
             "necessary but not sufficient condition: demo forward execution on the target broker remains "
             "mandatory before live capital."
+        ),
+    }
+
+
+def fit_final_scalp_models_v2(
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    barriers: DynamicBarrierSpec,
+    cost: ScalpCostModel,
+) -> dict:
+    """Fit final v2 long/short scalp models on complete dynamic-ATR outcome windows.
+
+    Walk-forward and holdout reports remain the validation evidence. These models are
+    shadow-inference artifacts only. The base model is intentionally the same model
+    whose scores were used for time-tail calibration.
+    """
+    barriers.validate()
+    frame = frame.sort_values("timestamp").reset_index(drop=True) if "timestamp" in frame else frame.reset_index(drop=True)
+    outcomes_long = triple_barrier_outcomes_v2(frame, 1, barriers, cost).set_index("bar_index")
+    outcomes_short = triple_barrier_outcomes_v2(frame, -1, barriers, cost).set_index("bar_index")
+    valid = outcomes_long.index.to_numpy()
+    if len(valid) < 300:
+        raise RuntimeError(f"only {len(valid)} complete v2 outcome windows are available for final scalp models")
+    X = frame[feature_columns]
+    fitted = {}
+    for side_name, outcome_frame in (("long", outcomes_long), ("short", outcomes_short)):
+        y = (outcome_frame["net_price"] > 0).astype(int).to_numpy()
+        if len(np.unique(y)) < 2:
+            fitted[side_name] = {"skipped": "single-class complete outcome window", "rows": int(len(y))}
+            continue
+        X_side = X.iloc[outcome_frame.index.to_numpy()]
+        model, calibrator = fit_timeaware_calibrator(X_side, y)
+        raw = model.predict_proba(X_side)[:, 1]
+        probabilities = calibrator.predict(raw) if calibrator is not None else raw
+        choice = choose_abstention_threshold(probabilities, outcome_frame)
+        fitted[side_name] = {
+            "model": model,
+            "calibrator": calibrator,
+            "rows": int(len(y)),
+            "base_rate": float(np.mean(y)),
+            "in_sample_threshold": choice["threshold"],
+            "calibrated": calibrator is not None,
+            "calibration_method": CALIBRATION_METHOD_V2 if calibrator is not None else "uncalibrated-insufficient-time-tail",
+            "probability_quality": probability_quality_summary(raw, probabilities),
+        }
+    if not any("model" in item for item in fitted.values()):
+        raise RuntimeError("neither long nor short v2 scalp model could be fitted")
+    return fitted
+
+
+def evaluate_scalp_models_v2(
+    models: dict,
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    barriers: DynamicBarrierSpec,
+    cost: ScalpCostModel,
+    thresholds: dict,
+    start_index: int,
+    end_index: int | None = None,
+    risk_per_trade_currency: float = 1.0,
+    stress_spread: float | None = None,
+) -> dict:
+    """Evaluate frozen v2 models on a later untouched index range."""
+    barriers.validate()
+    frame = frame.sort_values("timestamp").reset_index(drop=True) if "timestamp" in frame else frame.reset_index(drop=True)
+    n = len(frame)
+    start = max(0, min(int(start_index), n))
+    end = n if end_index is None else max(start, min(int(end_index), n))
+    outcomes = {
+        "long": triple_barrier_outcomes_v2(frame, 1, barriers, cost).set_index("bar_index"),
+        "short": triple_barrier_outcomes_v2(frame, -1, barriers, cost).set_index("bar_index"),
+    }
+    valid = np.zeros(n, dtype=bool)
+    valid[outcomes["long"].index.to_numpy()] = True
+    positions = np.arange(start, end)
+    positions = positions[valid[positions]] if len(positions) else positions
+    X = frame[feature_columns]
+    trade_frames = []
+    side_details = {}
+    for side in ("long", "short"):
+        entry = (models or {}).get(side) or {}
+        model = entry.get("model")
+        outcome_frame = outcomes[side]
+        if model is None or len(positions) == 0:
+            side_details[side] = {"test_trades": 0, "coverage_rows": int(len(positions)), "abstention_threshold": thresholds.get(side)}
+            continue
+        side_positions = positions[np.isin(positions, outcome_frame.index.to_numpy())]
+        raw = model.predict_proba(X.iloc[side_positions])[:, 1] if len(side_positions) else np.array([])
+        calibrator = entry.get("calibrator")
+        probabilities = calibrator.predict(raw) if calibrator is not None and len(raw) else raw
+        trades = simulate_fold_trades(probabilities, outcome_frame.loc[side_positions].copy(), thresholds.get(side))
+        if len(trades):
+            trades = trades.copy()
+            trades["side"] = side
+            trade_frames.append(trades)
+        side_details[side] = {
+            "test_trades": int(len(trades)),
+            "coverage_rows": int(len(side_positions)),
+            "test_coverage": float(len(trades) / len(side_positions)) if len(side_positions) else 0.0,
+            "abstention_threshold": thresholds.get(side),
+            "probability_quality": probability_quality_summary(raw, probabilities),
+        }
+    combined = combine_directional_trades(trade_frames)
+    fallback_distance = float(pd.concat([outcomes["long"]["stop_distance"], outcomes["short"]["stop_distance"]]).median()) if len(outcomes["long"]) or len(outcomes["short"]) else 1.0
+    cost_r = cost.round_trip_cost_price() / fallback_distance if fallback_distance > 0 else 0.0
+    cost_currency = cost_r * risk_per_trade_currency
+    base_report = performance_report(
+        combined,
+        risk_per_trade_currency=risk_per_trade_currency,
+        cost_per_trade_currency=cost_currency,
+        label="holdout, 1.0x slippage",
+    )
+    stress = slippage_stress_reports(
+        combined,
+        cost=cost,
+        stop_distance=fallback_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="holdout",
+    )
+    stress.update(spread_stress_reports(
+        combined,
+        cost=cost,
+        stress_spread=stress_spread,
+        stop_distance=fallback_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="holdout",
+    ))
+    fragile = bool(
+        base_report.get("profit_factor")
+        and stress["2.0x"].get("expectancy_r") is not None
+        and len(combined) > 0
+        and stress["2.0x"]["expectancy_r"] <= 0
+    )
+    return {
+        "window": {
+            "start_index": int(start),
+            "end_index": int(end),
+            "rows": int(end - start),
+            "valid_outcome_rows": int(len(positions)),
+            "start_timestamp": frame["timestamp"].iloc[start].isoformat() if "timestamp" in frame and start < end else None,
+            "end_timestamp": frame["timestamp"].iloc[end - 1].isoformat() if "timestamp" in frame and start < end else None,
+        },
+        "sides": side_details,
+        "out_of_sample": base_report,
+        "stress": stress,
+        "fragile_edge": fragile,
+        "label_version": barriers.label_version,
+    }
+
+
+def train_scalp_model_v2(
+    frame: pd.DataFrame,
+    feature_columns: list[str],
+    *,
+    barriers: DynamicBarrierSpec,
+    cost: ScalpCostModel,
+    risk_per_trade_currency: float = 1.0,
+    n_splits: int = 5,
+    min_train: int = 1500,
+    test_size: int = 500,
+    min_trades_for_threshold: int = 30,
+    stress_spread: float | None = None,
+) -> dict:
+    """Run purged walk-forward validation for dynamic-ATR, next-open scalp labels."""
+    barriers.validate()
+    frame = frame.sort_values("timestamp").reset_index(drop=True) if "timestamp" in frame else frame.reset_index(drop=True)
+    n = len(frame)
+    splits = purged_walk_forward_splits(
+        n, n_splits=n_splits, min_train=min_train, test_size=test_size,
+        purge=barriers.max_bars, embargo=0,
+    )
+    if not splits:
+        raise RuntimeError(
+            f"not enough rows ({n}) for purged walk-forward: need at least "
+            f"{min_train + barriers.max_bars + test_size}"
+        )
+
+    outcomes_long_raw = triple_barrier_outcomes_v2(frame, 1, barriers, cost)
+    outcomes_short_raw = triple_barrier_outcomes_v2(frame, -1, barriers, cost)
+    outcomes_long = outcomes_long_raw.set_index("bar_index")
+    outcomes_short = outcomes_short_raw.set_index("bar_index")
+
+    y_long = np.zeros(n)
+    y_short = np.zeros(n)
+    y_long[outcomes_long.index.to_numpy()] = (outcomes_long["net_price"] > 0).astype(float).to_numpy()
+    y_short[outcomes_short.index.to_numpy()] = (outcomes_short["net_price"] > 0).astype(float).to_numpy()
+    valid = np.zeros(n, dtype=bool)
+    valid[outcomes_long.index.to_numpy()] = True
+
+    X = frame[feature_columns]
+    if len(outcomes_long) or len(outcomes_short):
+        all_distances = pd.concat([outcomes_long["stop_distance"], outcomes_short["stop_distance"]])
+    else:
+        all_distances = pd.Series([1.0])
+    fallback_distance = float(all_distances.median())
+    cost_r = cost.round_trip_cost_price() / fallback_distance if fallback_distance > 0 else 0.0
+    cost_currency = cost_r * risk_per_trade_currency
+
+    folds = []
+    all_test_trades = []
+    for fold_number, (train_index, test_index) in enumerate(splits, start=1):
+        train_valid = train_index[valid[train_index]]
+        test_valid = test_index[valid[test_index]]
+        if len(train_valid) < 200 or len(test_valid) < 20:
+            continue
+        fold_result = {"fold": fold_number, "train_rows": int(len(train_valid)), "test_rows": int(len(test_valid))}
+        for side_name, y_all, outcome_frame in (("long", y_long, outcomes_long), ("short", y_short, outcomes_short)):
+            y_train = y_all[train_valid].astype(int)
+            if len(np.unique(y_train)) < 2:
+                fold_result[side_name] = {"skipped": "single-class training window"}
+                continue
+            model, calibrator = fit_timeaware_calibrator(X.iloc[train_valid], y_train)
+            raw_train = model.predict_proba(X.iloc[train_valid])[:, 1]
+            raw_test = model.predict_proba(X.iloc[test_valid])[:, 1]
+            prob_train = calibrator.predict(raw_train) if calibrator is not None else raw_train
+            prob_test = calibrator.predict(raw_test) if calibrator is not None else raw_test
+
+            train_outcomes = outcome_frame.loc[train_valid]
+            choice = choose_abstention_threshold(prob_train, train_outcomes, min_trades=min_trades_for_threshold)
+            test_outcomes = outcome_frame.loc[test_valid].copy()
+            trades = simulate_fold_trades(prob_test, test_outcomes, choice["threshold"])
+            if len(trades):
+                trades = trades.copy()
+                trades["side"] = side_name
+                trades["fold"] = fold_number
+                all_test_trades.append(trades)
+            fold_result[side_name] = {
+                "abstention_threshold": choice["threshold"],
+                "threshold_scan_size": len(choice["scan"]),
+                "test_trades": int(len(trades)),
+                "test_coverage": float(len(trades) / len(test_valid)),
+                "calibrated": calibrator is not None,
+                "calibration_method": CALIBRATION_METHOD_V2 if calibrator is not None else "uncalibrated-insufficient-time-tail",
+                "base_rate": float(y_train.mean()),
+                "probability_quality": probability_quality_summary(raw_test, prob_test),
+            }
+        folds.append(fold_result)
+
+    combined = combine_directional_trades(all_test_trades) if all_test_trades else outcomes_long.iloc[0:0].copy()
+    base_report = performance_report(
+        combined,
+        risk_per_trade_currency=risk_per_trade_currency,
+        cost_per_trade_currency=cost_currency,
+        label="out-of-sample, 1.0x slippage",
+    )
+    stress = slippage_stress_reports(
+        combined,
+        cost=cost,
+        stop_distance=fallback_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="out-of-sample",
+    )
+    stress.update(spread_stress_reports(
+        combined,
+        cost=cost,
+        stress_spread=stress_spread,
+        stop_distance=fallback_distance,
+        risk_per_trade_currency=risk_per_trade_currency,
+        label_prefix="out-of-sample",
+    ))
+    fragile = bool(
+        base_report.get("profit_factor")
+        and stress["2.0x"].get("expectancy_r") is not None
+        and len(combined) > 0
+        and stress["2.0x"]["expectancy_r"] <= 0
+    )
+    outcome_rows = pd.concat([outcomes_long.reset_index(), outcomes_short.reset_index()], ignore_index=True)
+    spread_counts = outcome_rows["spread_provenance"].value_counts().to_dict() if len(outcome_rows) else {}
+    return {
+        "status": "completed",
+        "protocol": {
+            "labeling": "v2 triple-barrier: next-open entry, decision-bar dynamic ATR stop/target, positive only when net of spread+commission+slippage",
+            "entry_timing": "next_open",
+            "validation": f"expanding walk-forward, purge={barriers.max_bars} bars (>= max trade lifetime), {len(folds)} folds",
+            "calibration": CALIBRATION_METHOD_V2,
+            "abstention": f"threshold per fold maximizes training expectancy, min {min_trades_for_threshold} trades, then frozen for OOS",
+            "stress_tests": "every OOS trade re-netted at 1.5x/2x slippage and optional audit high-spread scenarios",
+            "session_gap_policy": "candidate entries whose entry or holding horizon crosses an abnormally large bar gap are skipped",
+        },
+        "label_version": barriers.label_version,
+        "barriers": {
+            "stop_atr_mult": barriers.stop_atr_mult,
+            "target_atr_mult": barriers.target_atr_mult,
+            "max_bars": barriers.max_bars,
+            "atr_column": barriers.atr_column,
+            "entry_timing": barriers.entry_timing,
+            "expected_bar_minutes": barriers.expected_bar_minutes,
+        },
+        "cost_model": {
+            "fallback_spread": cost.spread,
+            "slippage_price_per_side": cost.slippage_price,
+            "commission_per_lot": cost.commission_per_lot,
+            "round_trip_cost_price_at_fallback_spread": cost.round_trip_cost_price(),
+            "reference_cost_in_r": cost_r,
+            "stress_spread": stress_spread,
+            "spread_provenance_counts": spread_counts,
+        },
+        "data_quality": {
+            "complete_long_outcomes": int(len(outcomes_long)),
+            "complete_short_outcomes": int(len(outcomes_short)),
+            "skipped_entry_gap": int(outcomes_long_raw.attrs.get("skipped_entry_gap", 0)),
+            "skipped_horizon_gap": int(outcomes_long_raw.attrs.get("skipped_horizon_gap", 0)),
+            "skipped_invalid_atr": int(outcomes_long_raw.attrs.get("skipped_invalid_atr", 0)),
+        },
+        "folds": folds,
+        "out_of_sample": base_report,
+        "stress": stress,
+        "fragile_edge": fragile,
+        "interpretation": (
+            "Figures are net of modeled/observed costs and out-of-sample only, using next-open dynamic-ATR "
+            "fixed-barrier outcomes. This is an entry-quality research target, not a complete simulation of "
+            "break-even locking, trailing, or session flattening. Demo forward execution remains mandatory."
         ),
     }

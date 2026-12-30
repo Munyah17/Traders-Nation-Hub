@@ -499,6 +499,7 @@ button.danger:hover:not(:disabled) {
 .training-materials,
 .training-validation,
 .training-registry,
+.training-outcome-learning,
 .training-jobs,
 .training-scalp,
 .training-boundary {
@@ -527,6 +528,7 @@ button.danger:hover:not(:disabled) {
 
 .training-validation .decision-list,
 .training-registry .decision-list,
+.training-outcome-learning .decision-list,
 .training-jobs .decision-list {
   grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
 }

@@ -201,6 +201,25 @@ function formatNumber(value, digits = 2) {
   return numeric.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: digits })
 }
 
+function formatOutcomeGateCurrent(key, value) {
+  const numeric = numericValue(value)
+  if (numeric !== null) {
+    return key.includes('lineage') ? formatPercent(numeric * 100) : formatNumber(numeric, 0)
+  }
+  if (value && typeof value === 'object' && value.incomplete_excluded !== undefined) {
+    return `${formatNumber(value.incomplete_excluded, 0)} excluded`
+  }
+  return 'enforced'
+}
+
+function formatOutcomeGateRequired(key, value) {
+  const numeric = numericValue(value)
+  if (numeric !== null) {
+    return key.includes('lineage') ? formatPercent(numeric * 100) : formatNumber(numeric, 0)
+  }
+  return typeof value === 'string' ? value : 'required'
+}
+
 function formatReturnBps(value) {
   const numeric = numericValue(value)
   if (numeric === null) return '—'
@@ -1029,6 +1048,7 @@ function App() {
   const [trainingJobs, setTrainingJobs] = useState([])
   const [trainingRuns, setTrainingRuns] = useState([])
   const [trainingRegistry, setTrainingRegistry] = useState(null)
+  const [outcomeLearning, setOutcomeLearning] = useState(null)
   const [registryReview, setRegistryReview] = useState(null)
   const [registryReviewReason, setRegistryReviewReason] = useState('')
   const [trainingPrediction, setTrainingPrediction] = useState(null)
@@ -1107,7 +1127,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextOutcomeLearning, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -1123,6 +1143,7 @@ function App() {
       safe(api.get('/api/training/jobs'), []),
       safe(api.get('/api/training/runs'), []),
       safe(api.get('/api/training/registry'), null),
+      safe(api.get('/api/training/outcome-learning'), null),
       safe(api.get('/api/event-trading/opportunities'), { events: [] }),
       safe(api.get('/api/event-trading/approvals'), []),
       safe(api.get('/api/ai/status'), null),
@@ -1154,6 +1175,7 @@ function App() {
     setTrainingJobs(nextTrainingJobs || [])
     setTrainingRuns(nextTrainingRuns || [])
     setTrainingRegistry(nextTrainingRegistry)
+    setOutcomeLearning(nextOutcomeLearning)
     const loadedVolatileEvents = nextVolatileEvents?.events || []
     setVolatileEvents(loadedVolatileEvents)
     setEventApprovals(nextEventApprovals || [])
@@ -1914,6 +1936,16 @@ function App() {
   const trainingRegistrySummary = trainingRegistry?.summary || {}
   const trainingRegistryChampionCount = numericValue(trainingRegistrySummary.shadow_champion_count)
     ?? (Array.isArray(trainingRegistrySummary.shadow_champions) ? trainingRegistrySummary.shadow_champions.length : 0)
+  const outcomeComposition = outcomeLearning?.composition || {}
+  const outcomeReadiness = outcomeLearning?.readiness || {}
+  const outcomeEvidenceGates = Array.isArray(outcomeReadiness.evidence_gates) ? outcomeReadiness.evidence_gates : []
+  const outcomeBaselineGates = Array.isArray(outcomeReadiness.baseline_gates) ? outcomeReadiness.baseline_gates : []
+  const outcomeShadowMetrics = outcomeLearning?.shadow?.metrics || {}
+  const outcomeShadowInterval = outcomeShadowMetrics.expectancy_interval_95 || {}
+  const outcomeRealizedMetrics = outcomeLearning?.realized?.metrics || {}
+  const outcomeRealizedInterval = outcomeRealizedMetrics.expectancy_interval_95 || {}
+  const outcomeSnapshot = outcomeLearning?.snapshot || {}
+  const outcomeActions = Array.isArray(outcomeLearning?.recommended_actions) ? outcomeLearning.recommended_actions : []
   const trainingBalancedAccuracy = numericValue(latestTrainingAggregate.balanced_accuracy_mean)
   const trainingRocAuc = numericValue(latestTrainingAggregate.roc_auc_mean)
   const trainingSelectiveHitRate = numericValue(latestTrainingAggregate.selective_hit_rate_mean)
@@ -2901,6 +2933,62 @@ function App() {
                 </div>
               ) : <EmptyState title="No governed artifacts yet">Training artifacts will be registered here after the next completed run.</EmptyState>}
               <p className="muted-text">{trainingRegistryItems[0]?.governance_boundary || 'Model status is research governance only. Missing artifacts or features must fail safely, and deterministic risk controls remain authoritative.'}</p>
+            </section>
+
+            <section className="panel training-outcome-learning" aria-label="Continuous outcome learning readiness">
+              <div className="panel-header">
+                <div>
+                  <h2>Continuous Outcome Learning</h2>
+                  <p>Completed realized, shadow, and AI-context outcomes are measured for controlled batch review. Nothing here trains or activates a model automatically.</p>
+                </div>
+                <Pill tone={outcomeReadiness.continuous_outcome_learning_ready ? 'good' : 'muted'}>{outcomeReadiness.continuous_outcome_learning_ready ? 'evidence gates passed' : 'collecting evidence'}</Pill>
+              </div>
+              {outcomeLearning ? (
+                <>
+                  <div className="stats-grid compact-stats" role="group" aria-label="Continuous outcome evidence summary">
+                    <Card title="Realized Outcomes" value={formatNumber(outcomeComposition.realized_round_trips_included, 0)} detail={`${formatNumber(outcomeComposition.open_or_pending_excluded_total, 0)} incomplete/pending excluded`} tone="neutral" />
+                    <Card title="Shadow Outcomes" value={formatNumber(outcomeComposition.shadow_outcomes_included, 0)} detail={`${formatNumber(outcomeLearning.shadow?.directional_policy_completed, 0)} selected · ${formatNumber(outcomeLearning.shadow?.outcome_rows_included, 0)} side labels`} tone="neutral" />
+                    <Card title="Shadow Expectancy" value={outcomeShadowMetrics.expectancy !== null && outcomeShadowMetrics.expectancy !== undefined ? `${formatNumber(outcomeShadowMetrics.expectancy, 3)} R` : '—'} detail={outcomeShadowInterval.available ? `95% interval ${formatNumber(outcomeShadowInterval.low_95, 3)}R to ${formatNumber(outcomeShadowInterval.high_95, 3)}R` : 'uncertainty interval unavailable'} tone={signedTone(outcomeShadowMetrics.expectancy)} />
+                    <Card title="Shadow Tail Risk" value={outcomeShadowMetrics.tail_loss_p05 !== null && outcomeShadowMetrics.tail_loss_p05 !== undefined ? `${formatNumber(outcomeShadowMetrics.tail_loss_p05, 2)} R` : '—'} detail={`max drawdown ${formatNumber(outcomeShadowMetrics.max_drawdown, 2)}R · streak ${outcomeShadowMetrics.max_losing_streak || 0}`} tone={signedTone(outcomeShadowMetrics.tail_loss_p05)} />
+                    <Card title="Calibration Error" value={outcomeLearning.shadow?.calibration?.calibration_error !== null && outcomeLearning.shadow?.calibration?.calibration_error !== undefined ? formatPercent((outcomeLearning.shadow.calibration.calibration_error || 0) * 100) : '—'} detail={`Brier ${formatNumber(outcomeLearning.shadow?.calibration?.brier_score, 4)}`} tone="neutral" />
+                    <Card title="Realized Expectancy" value={formatSignedAccountMoney(outcomeRealizedMetrics.expectancy)} detail={outcomeRealizedInterval.available ? `95% interval ${formatSignedAccountMoney(outcomeRealizedInterval.low_95)} to ${formatSignedAccountMoney(outcomeRealizedInterval.high_95)}` : 'uncertainty interval unavailable'} tone={signedTone(outcomeRealizedMetrics.expectancy)} />
+                  </div>
+
+                  <div className="metric-strip" role="group" aria-label="Outcome learning dataset composition">
+                    <span>AI-context outcomes <strong>{formatNumber(outcomeComposition.ai_context_outcomes_included, 0)}</strong></span>
+                    <span>Counterfactual side labels <strong>{formatNumber(outcomeLearning.shadow?.counterfactual_rows_included, 0)}</strong></span>
+                    <span>Labeled abstentions <strong>{formatNumber(outcomeLearning.shadow?.abstention_episodes_labeled, 0)}</strong></span>
+                    <span>Completed evidence <strong>{formatNumber(outcomeComposition.completed_total, 0)}</strong></span>
+                    <span>Baseline challenger <strong>{outcomeReadiness.baseline_challenger_ready ? 'manual training data ready' : `waiting · ${outcomeBaselineGates.filter((gate) => gate.passed).length}/${outcomeBaselineGates.length} gates`}</strong></span>
+                    <span>Snapshot <strong translate="no">{outcomeSnapshot.latest_fingerprint ? `${outcomeSnapshot.latest_fingerprint.slice(0, 8)}…` : 'none'}</strong></span>
+                    <span>New since snapshot <strong>{formatNumber(outcomeSnapshot.new_completed_since_snapshot, 0)}</strong></span>
+                  </div>
+
+                  <h3>Evidence Gates</h3>
+                  <div className="decision-list compact-list outcome-gate-list">
+                    {outcomeEvidenceGates.map((gate) => (
+                      <article key={gate.key}>
+                        <div className="record-heading">
+                          <strong>{gate.label}</strong>
+                          <Pill tone={gate.passed ? 'good' : 'warn'}>{gate.passed ? 'passed' : 'waiting'}</Pill>
+                        </div>
+                        <small>Current {formatOutcomeGateCurrent(gate.key, gate.current)} · required {formatOutcomeGateRequired(gate.key, gate.required)}</small>
+                        <p>{gate.detail}</p>
+                      </article>
+                    ))}
+                  </div>
+
+                  <h3>Next Controlled Actions</h3>
+                  <ul className="check-list">
+                    {outcomeActions.slice(0, 4).map((action) => <li key={action}>{action}</li>)}
+                  </ul>
+                  <p className="muted-text">{outcomeLearning.knowledge_boundary}</p>
+                  {outcomeLearning.shadow?.dependence_note ? <p className="muted-text">{outcomeLearning.shadow.dependence_note}</p> : null}
+                  <p className="muted-text">Small-sample intervals are uncertainty warnings, not proof of edge. Challenger training remains manual batch work, and production activation is outside this workflow.</p>
+                </>
+              ) : (
+                <EmptyState title="Outcome evidence unavailable">The backend continuous-learning report has not loaded yet.</EmptyState>
+              )}
             </section>
 
             <section className="panel training-jobs">

@@ -132,6 +132,10 @@ CREATE TABLE IF NOT EXISTS market_bars (
     close REAL NOT NULL,
     volume REAL NOT NULL DEFAULT 0,
     tick_volume REAL NOT NULL DEFAULT 0,
+    spread_points REAL,
+    spread_price REAL,
+    point_size REAL,
+    spread_provenance TEXT NOT NULL DEFAULT 'unavailable',
     ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(source,symbol,timeframe,timestamp)
 );
@@ -264,6 +268,8 @@ CREATE TABLE IF NOT EXISTS model_registry (
     validation_edge INTEGER NOT NULL DEFAULT 0,
     validation_summary TEXT NOT NULL DEFAULT '{}',
     dataset_fingerprint TEXT NOT NULL DEFAULT '',
+    artifact_sha256 TEXT NOT NULL DEFAULT '',
+    replaced_champion_id INTEGER,
     manifest TEXT NOT NULL DEFAULT '{}',
     review_reason TEXT NOT NULL DEFAULT '',
     reviewed_at TEXT,
@@ -314,6 +320,10 @@ CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
     bar_timestamp TEXT NOT NULL,
     probability_long REAL NOT NULL,
     probability_short REAL NOT NULL,
+    raw_probability_long REAL,
+    raw_probability_short REAL,
+    calibration_method TEXT NOT NULL DEFAULT '',
+    label_version TEXT NOT NULL DEFAULT '',
     raw_signal TEXT NOT NULL,
     shadow_bias TEXT NOT NULL,
     validation_edge INTEGER NOT NULL DEFAULT 0,
@@ -322,6 +332,7 @@ CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
     outcome_bars_held INTEGER,
     outcome_net_r REAL,
     outcome_gross_r REAL,
+    outcome_type TEXT NOT NULL DEFAULT '',
     outcome_evaluated_at TEXT,
     payload TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -330,6 +341,34 @@ CREATE TABLE IF NOT EXISTS scalp_shadow_predictions (
 
 CREATE INDEX IF NOT EXISTS idx_scalp_shadow_lookup
     ON scalp_shadow_predictions(symbol,timeframe,source,bar_timestamp);
+
+CREATE TABLE IF NOT EXISTS scalp_shadow_outcomes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    prediction_id INTEGER NOT NULL,
+    model_path TEXT NOT NULL,
+    symbol TEXT NOT NULL,
+    timeframe TEXT NOT NULL,
+    source TEXT NOT NULL,
+    bar_timestamp TEXT NOT NULL,
+    side TEXT NOT NULL,
+    outcome_role TEXT NOT NULL,
+    label_version TEXT NOT NULL DEFAULT '',
+    hit TEXT NOT NULL DEFAULT '',
+    bars_held INTEGER,
+    entry_price REAL,
+    stop_distance REAL,
+    target_distance REAL,
+    spread_price REAL,
+    spread_provenance TEXT NOT NULL DEFAULT '',
+    gross_r REAL,
+    net_r REAL,
+    payload TEXT NOT NULL DEFAULT '{}',
+    evaluated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(prediction_id,side,label_version)
+);
+
+CREATE INDEX IF NOT EXISTS idx_scalp_shadow_outcomes_lookup
+    ON scalp_shadow_outcomes(symbol,timeframe,source,bar_timestamp,side);
 
 CREATE TABLE IF NOT EXISTS trade_learning_round_trips (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -602,6 +641,21 @@ def init_db() -> None:
             conn.execute("ALTER TABLE broker_audit_runs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
         if "completion_state" not in audit_columns:
             conn.execute("ALTER TABLE broker_audit_runs ADD COLUMN completion_state TEXT NOT NULL DEFAULT 'unknown'")
+        market_columns = {row[1] for row in conn.execute("PRAGMA table_info(market_bars)")}
+        market_migrations = [
+            ("spread_points", "ALTER TABLE market_bars ADD COLUMN spread_points REAL"),
+            ("spread_price", "ALTER TABLE market_bars ADD COLUMN spread_price REAL"),
+            ("point_size", "ALTER TABLE market_bars ADD COLUMN point_size REAL"),
+            ("spread_provenance", "ALTER TABLE market_bars ADD COLUMN spread_provenance TEXT NOT NULL DEFAULT 'unavailable'"),
+        ]
+        for column, statement in market_migrations:
+            if column not in market_columns:
+                conn.execute(statement)
+        registry_columns = {row[1] for row in conn.execute("PRAGMA table_info(model_registry)")}
+        if "artifact_sha256" not in registry_columns:
+            conn.execute("ALTER TABLE model_registry ADD COLUMN artifact_sha256 TEXT NOT NULL DEFAULT ''")
+        if "replaced_champion_id" not in registry_columns:
+            conn.execute("ALTER TABLE model_registry ADD COLUMN replaced_champion_id INTEGER")
         decision_columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_decisions)")}
         decision_migrations = [
             ("provider", "ALTER TABLE ai_decisions ADD COLUMN provider TEXT NOT NULL DEFAULT ''"),
@@ -630,15 +684,30 @@ def init_db() -> None:
                 conn.execute(statement)
         scalp_columns = {row[1] for row in conn.execute("PRAGMA table_info(scalp_shadow_predictions)")}
         scalp_migrations = [
+            ("raw_probability_long", "ALTER TABLE scalp_shadow_predictions ADD COLUMN raw_probability_long REAL"),
+            ("raw_probability_short", "ALTER TABLE scalp_shadow_predictions ADD COLUMN raw_probability_short REAL"),
+            ("calibration_method", "ALTER TABLE scalp_shadow_predictions ADD COLUMN calibration_method TEXT NOT NULL DEFAULT ''"),
+            ("label_version", "ALTER TABLE scalp_shadow_predictions ADD COLUMN label_version TEXT NOT NULL DEFAULT ''"),
             ("outcome_hit", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_hit TEXT NOT NULL DEFAULT ''"),
             ("outcome_bars_held", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_bars_held INTEGER"),
             ("outcome_net_r", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_net_r REAL"),
             ("outcome_gross_r", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_gross_r REAL"),
+            ("outcome_type", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_type TEXT NOT NULL DEFAULT ''"),
             ("outcome_evaluated_at", "ALTER TABLE scalp_shadow_predictions ADD COLUMN outcome_evaluated_at TEXT"),
         ]
         for column, statement in scalp_migrations:
             if column not in scalp_columns:
                 conn.execute(statement)
+        conn.executescript(
+            """
+            CREATE TRIGGER IF NOT EXISTS prevent_ai_decision_cascade_delete
+            BEFORE DELETE ON bots
+            WHEN EXISTS(SELECT 1 FROM ai_decisions WHERE bot_id=OLD.id)
+            BEGIN
+                SELECT RAISE(ABORT, 'cannot delete a bot with immutable AI decision history');
+            END;
+            """
+        )
         chat_action_columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_actions)")}
         if chat_action_columns and "message_id" not in chat_action_columns:
             conn.execute("ALTER TABLE chat_actions ADD COLUMN message_id INTEGER NOT NULL DEFAULT 0")

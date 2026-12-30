@@ -10,6 +10,7 @@ import pandas as pd
 
 import backend.app.db as db
 from backend.app.routers.ai import analyze_now, latest_reference_bar
+from backend.app.routers.training import outcome_learning_report as outcome_learning_endpoint, outcome_learning_snapshot as outcome_learning_snapshot_endpoint
 from backend.app.schemas import AnalyzeRequest
 from backend.app.services.ai_outcomes import evaluate_decision, evaluate_pending_outcomes
 from backend.app.services.knowledge_base import ingest_text_material
@@ -21,6 +22,11 @@ from backend.app.services.model_governance import (
     registry_state_for_model_path,
     registry_summary,
     review_model_artifact,
+)
+from backend.app.services.outcome_learning import (
+    build_outcome_learning_report,
+    maintain_outcome_learning_snapshots,
+    snapshot_outcome_learning_evidence,
 )
 from backend.app.services.scalp_shadow import latest_scalp_model_path, record_scalp_shadow
 from backend.app.services.trade_learning import (
@@ -73,6 +79,37 @@ class LegacyMigrationTests(unittest.TestCase):
                 """
             )
             conn.execute("CREATE TABLE trade_learning_round_trips(id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT)")
+            conn.execute(
+                """
+                CREATE TABLE market_bars(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,source TEXT NOT NULL,symbol TEXT NOT NULL,source_symbol TEXT NOT NULL DEFAULT '',
+                    timeframe TEXT NOT NULL,timestamp TEXT NOT NULL,open REAL NOT NULL,high REAL NOT NULL,low REAL NOT NULL,close REAL NOT NULL,
+                    volume REAL NOT NULL DEFAULT 0,tick_volume REAL NOT NULL DEFAULT 0,ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(source,symbol,timeframe,timestamp)
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE model_registry(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,training_run_id INTEGER,job_id TEXT NOT NULL DEFAULT '',artifact_type TEXT NOT NULL,
+                    model_path TEXT NOT NULL UNIQUE,symbol TEXT NOT NULL DEFAULT '',timeframe TEXT NOT NULL DEFAULT '',source TEXT NOT NULL DEFAULT '',
+                    role TEXT NOT NULL DEFAULT 'challenger',status TEXT NOT NULL DEFAULT 'shadow_candidate',validation_edge INTEGER NOT NULL DEFAULT 0,
+                    validation_summary TEXT NOT NULL DEFAULT '{}',dataset_fingerprint TEXT NOT NULL DEFAULT '',manifest TEXT NOT NULL DEFAULT '{}',
+                    review_reason TEXT NOT NULL DEFAULT '',reviewed_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE scalp_shadow_predictions(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,model_path TEXT NOT NULL,symbol TEXT NOT NULL,timeframe TEXT NOT NULL,source TEXT NOT NULL,
+                    bar_timestamp TEXT NOT NULL,probability_long REAL NOT NULL,probability_short REAL NOT NULL,raw_signal TEXT NOT NULL,
+                    shadow_bias TEXT NOT NULL,validation_edge INTEGER NOT NULL DEFAULT 0,execution_mode TEXT NOT NULL DEFAULT 'shadow_only',
+                    payload TEXT NOT NULL DEFAULT '{}',created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,UNIQUE(model_path,bar_timestamp)
+                )
+                """
+            )
             conn.commit()
             conn.close()
             try:
@@ -80,15 +117,28 @@ class LegacyMigrationTests(unittest.TestCase):
                 conn = sqlite3.connect(db.DATABASE_PATH)
                 ai_columns = {item[1] for item in conn.execute("PRAGMA table_info(ai_decisions)")}
                 learning_columns = {item[1] for item in conn.execute("PRAGMA table_info(trade_learning_round_trips)")}
+                market_columns = {item[1] for item in conn.execute("PRAGMA table_info(market_bars)")}
+                registry_columns = {item[1] for item in conn.execute("PRAGMA table_info(model_registry)")}
+                scalp_columns = {item[1] for item in conn.execute("PRAGMA table_info(scalp_shadow_predictions)")}
                 tables = {item[0] for item in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                triggers = {item[0] for item in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger'")}
                 conn.close()
                 self.assertIn("prediction_target", ai_columns)
                 self.assertIn("reference_price", ai_columns)
                 self.assertIn("outcome_horizon_bars", ai_columns)
                 self.assertIn("mfe_atr", learning_columns)
                 self.assertIn("outcome_category", learning_columns)
+                self.assertIn("spread_price", market_columns)
+                self.assertIn("spread_provenance", market_columns)
+                self.assertIn("artifact_sha256", registry_columns)
+                self.assertIn("replaced_champion_id", registry_columns)
+                self.assertIn("raw_probability_long", scalp_columns)
+                self.assertIn("label_version", scalp_columns)
+                self.assertIn("outcome_type", scalp_columns)
                 self.assertIn("training_datasets", tables)
                 self.assertIn("model_registry", tables)
+                self.assertIn("scalp_shadow_outcomes", tables)
+                self.assertIn("prevent_ai_decision_cascade_delete", triggers)
             finally:
                 db.DATA_DIR = old_data_dir
                 db.DATABASE_PATH = old_database_path
@@ -420,6 +470,161 @@ class TradeLearningTests(TempDatabaseCase):
         })
         self.assertEqual(classification["outcome_category"], "trade-management-candidate")
         self.assertIn("before blaming direction alone", classification["attribution_reason"])
+
+
+class ContinuousOutcomeLearningTests(TempDatabaseCase):
+    def seed_continuous_evidence(self) -> str:
+        artifact_path = Path(self.tempdir.name) / "continuous-shadow.joblib"
+        artifact_path.write_bytes(b"shadow artifact")
+        register_model_artifact(
+            artifact_type="scalp_shadow",
+            model_path=str(artifact_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+            validation_summary={"expectancy_r": 0.05},
+        )
+
+        conn = db.connect()
+        try:
+            with conn:
+                stamps = pd.date_range("2024-01-01", periods=120, freq="5min", tz="UTC")
+                conn.executemany(
+                    """
+                    INSERT INTO market_bars(source,symbol,source_symbol,timeframe,timestamp,open,high,low,close)
+                    VALUES('mt5','XAUUSD','XAUUSD','M5',?,?,?,?,?)
+                    """,
+                    [
+                        (stamp.isoformat().replace("+00:00", "Z"), 100.0, 100.3, 99.8, 100.1)
+                        for stamp in stamps
+                    ],
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO trade_learning_round_trips(
+                        account,magic,position_id,symbol,direction,volume,open_time,close_time,open_day,close_day,
+                        open_price,close_price,profit,commission,swap,cost_amount,gross_before_cost,closed,timeframe,
+                        spread_points,slippage_points,intended_price,executed_price,exit_reason,attribution,
+                        outcome_category,excursion_bars
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    [
+                        (
+                            117567197, 90241001, 1000 + index, "XAUUSD", "buy", 0.01,
+                            "2024.01.02 10:00:00", "2024.01.02 10:30:00", "2024-01-02", "2024-01-02",
+                            100.0, 100.5, 5.0 if index % 2 == 0 else -3.0, -0.2, 0.0, 0.2,
+                            5.2 if index % 2 == 0 else -2.8, 1, "M5", 20.0, 1.0, 100.0, 100.01,
+                            "target" if index % 2 == 0 else "stop", "order-position",
+                            "positive-outcome-unproven-edge" if index % 2 == 0 else "prediction-or-entry-candidate", 2,
+                        )
+                        for index in range(20)
+                    ],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO trade_learning_round_trips(account,magic,position_id,symbol,direction,closed)
+                    VALUES(117567197,90241001,1999,'XAUUSD','buy',0)
+                    """
+                )
+                shadow_stamps = pd.date_range("2024-01-03", periods=50, freq="5min", tz="UTC")
+                conn.executemany(
+                    """
+                    INSERT INTO scalp_shadow_predictions(
+                        model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
+                        raw_signal,shadow_bias,validation_edge,execution_mode,outcome_hit,outcome_bars_held,
+                        outcome_net_r,outcome_gross_r,outcome_evaluated_at,payload
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    [
+                        (
+                            str(artifact_path), "XAUUSD", "M5", "mt5", stamp.isoformat().replace("+00:00", "Z"),
+                            0.62, 0.24, "long", "long_only", 1, "shadow_only", "target", 4,
+                            0.2 if index % 2 == 0 else -0.4, 0.25 if index % 2 == 0 else -0.35,
+                            "2024-01-03 01:00:00", "{}",
+                        )
+                        for index, stamp in enumerate(shadow_stamps)
+                    ],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO scalp_shadow_predictions(
+                        model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
+                        raw_signal,shadow_bias,validation_edge,execution_mode,payload
+                    ) VALUES(?,'XAUUSD','M5','mt5','2024-01-03T05:00:00Z',0.61,0.2,'long','long_only',1,'shadow_only','{}')
+                    """,
+                    (str(artifact_path),),
+                )
+                conn.executemany(
+                    """
+                    INSERT INTO ai_decisions(
+                        symbol,timeframe,action,confidence,risk_multiplier,rationale,payload,outcome_direction_correct,
+                        outcome_return_pct,outcome_cost_adjusted_return_pct,outcome_cost_exceeded,outcome_evaluated_at
+                    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    [
+                        ("XAUUSD", "M15", "increase-risk", 0.7, 1.0, "test", "{}", 1, 0.2, 0.1, 0, "2024-01-03 01:00:00"),
+                        ("XAUUSD", "M15", "reduce-risk", 0.6, 0.5, "test", "{}", 0, -0.2, -0.3, 1, "2024-01-03 01:15:00"),
+                    ],
+                )
+                conn.execute(
+                    """
+                    INSERT INTO ai_decisions(symbol,timeframe,action,confidence,risk_multiplier,rationale,payload)
+                    VALUES('XAUUSD','M15','hold',0.5,1.0,'pending','{}')
+                    """
+                )
+        finally:
+            conn.close()
+        return str(artifact_path)
+
+    def test_outcome_evidence_gates_snapshots_and_incomplete_label_exclusion(self):
+        empty_api_report = outcome_learning_endpoint(baseline_min_rows=100, min_realized=20, min_shadow=50)
+        self.assertEqual(empty_api_report["composition"]["completed_total"], 0)
+        artifact_path = self.seed_continuous_evidence()
+        report = build_outcome_learning_report(baseline_min_rows=100, min_realized=20, min_shadow=50)
+        self.assertEqual(report["composition"]["realized_round_trips_included"], 20)
+        self.assertEqual(report["composition"]["shadow_outcomes_included"], 50)
+        self.assertEqual(report["composition"]["ai_context_outcomes_included"], 2)
+        self.assertEqual(report["composition"]["open_or_pending_excluded_total"], 3)
+        self.assertEqual(report["composition"]["knowledge_material_rows_included"], 0)
+        self.assertTrue(report["readiness"]["continuous_outcome_learning_ready"])
+        self.assertTrue(report["readiness"]["baseline_challenger_ready"])
+        self.assertFalse(report["safety"]["auto_train"])
+        self.assertFalse(report["safety"]["production_activation"])
+
+        realized_interval = report["realized"]["metrics"]["expectancy_interval_95"]
+        self.assertTrue(realized_interval["available"])
+        self.assertIn("standard_error", realized_interval)
+        self.assertIn("max_drawdown", report["shadow"]["metrics"])
+        self.assertIn("tail_loss_p05", report["shadow"]["metrics"])
+        self.assertIsNotNone(report["shadow"]["calibration"]["brier_score"])
+        self.assertTrue(report["shadow"]["calibration"]["bins"])
+        self.assertTrue(report["ai_context"]["directional_hit_rate_wilson_95"]["available"])
+        artifact_states = report["shadow"]["model_lineage"]["artifacts"]
+        self.assertEqual(artifact_states[0]["model_path"], artifact_path)
+        self.assertTrue(artifact_states[0]["artifact_file_exists"])
+
+        repeat = build_outcome_learning_report(baseline_min_rows=100, min_realized=20, min_shadow=50)
+        self.assertEqual(report["evidence"]["fingerprint"], repeat["evidence"]["fingerprint"])
+        api_report = outcome_learning_endpoint(baseline_min_rows=100, min_realized=20, min_shadow=50)
+        self.assertEqual(report["evidence"]["fingerprint"], api_report["evidence"]["fingerprint"])
+        first = snapshot_outcome_learning_evidence(report)
+        second = snapshot_outcome_learning_evidence(report)
+        self.assertTrue(first["created"])
+        self.assertFalse(second["created"])
+        self.assertTrue(second["already_exists"])
+        stored_count = db.row("SELECT COUNT(*) AS count FROM training_datasets WHERE kind='continuous-outcome-evidence'")
+        self.assertEqual(stored_count["count"], 1)
+        stored = db.row("SELECT * FROM training_datasets WHERE kind='continuous-outcome-evidence'")
+        self.assertEqual(stored["rows_total"], 72)
+        manifest = json.loads(stored["manifest"])
+        self.assertEqual(manifest["extra"]["composition"]["completed_total"], 72)
+        self.assertEqual(manifest["extra"]["composition"]["open_or_pending_excluded_total"], 3)
+        self.assertIn("incomplete", manifest["label_definition"])
+
+        maintenance = maintain_outcome_learning_snapshots()
+        self.assertTrue(maintenance["ok"])
+        self.assertFalse(maintenance["snapshot_created"])
 
 
 if __name__ == "__main__":

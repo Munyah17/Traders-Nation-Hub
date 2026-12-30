@@ -8,11 +8,15 @@ comparisons should treat as the current reference.
 
 import hashlib
 import json
+import subprocess
+import sys
 from contextlib import closing
 from datetime import datetime, timezone
+from importlib import metadata as package_metadata
 from pathlib import Path
 from typing import Any
 
+from ..config import PROJECT_ROOT
 from ..db import connect, execute, row, rows
 
 SHADOW_STATUSES = {"shadow_candidate", "shadow_champion", "rejected", "retired"}
@@ -30,6 +34,68 @@ def sha256_text(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def sha256_file(path: str | Path) -> str:
+    file_path = Path(path)
+    if not file_path.is_file():
+        return ""
+    hasher = hashlib.sha256()
+    with file_path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def git_output(arguments: list[str]) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", *arguments],
+            cwd=PROJECT_ROOT,
+            capture_output=True,
+            text=True,
+            timeout=8,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return (completed.stdout or "").strip() if completed.returncode == 0 else ""
+
+
+def source_lineage() -> dict:
+    """Minimum sufficient software lineage for a locally produced training artifact.
+
+    The dirty-tree fingerprint intentionally stores hashes rather than proprietary or
+    potentially sensitive uncommitted source text. Training remains allowed when the
+    tree is dirty, but the artifact is explicitly marked non-clean.
+    """
+    commit = git_output(["rev-parse", "HEAD"])
+    status = git_output(["status", "--porcelain"])
+    diff = git_output(["diff", "--binary"])
+    staged_diff = git_output(["diff", "--cached", "--binary"])
+    untracked = [item for item in git_output(["ls-files", "--others", "--exclude-standard"]).splitlines() if item]
+    untracked_hashes = {}
+    for relative in untracked:
+        candidate = PROJECT_ROOT / relative
+        if candidate.is_file() and candidate.stat().st_size <= 20 * 1024 * 1024:
+            untracked_hashes[relative] = sha256_file(candidate)
+    untracked_fingerprint = sha256_text(canonical_json(untracked_hashes)) if untracked_hashes else ""
+    packages = {}
+    for package in ("numpy", "pandas", "scikit-learn", "joblib", "TA-Lib"):
+        try:
+            packages[package] = package_metadata.version(package)
+        except package_metadata.PackageNotFoundError:
+            packages[package] = ""
+    return {
+        "lineage_version": "minimum-sufficient-v1",
+        "git_commit": commit,
+        "working_tree_clean": not bool(status),
+        "working_tree_status_sha256": sha256_text(status) if status else "",
+        "uncommitted_diff_sha256": sha256_text(staged_diff + "\n" + diff + "\n" + untracked_fingerprint) if status else "",
+        "untracked_file_sha256": untracked_hashes,
+        "python_version": sys.version.split()[0],
+        "package_versions": packages,
+        "captured_at": utc_now_iso(),
+    }
+
+
 def feature_columns_hash(feature_columns: list[str]) -> str:
     return sha256_text(canonical_json(list(feature_columns or [])))
 
@@ -38,7 +104,11 @@ def frame_data_hash(frame, feature_columns: list[str] | None = None) -> str:
     hasher = hashlib.sha256()
     if "timestamp" in frame:
         hasher.update(frame["timestamp"].astype("int64").to_numpy().tobytes())
-    price_columns = [column for column in ("open", "high", "low", "close", "volume", "tick_volume") if column in frame]
+    price_columns = [
+        column
+        for column in ("open", "high", "low", "close", "volume", "tick_volume", "spread_points", "spread_price", "point_size")
+        if column in frame
+    ]
     feature_columns = [
         column
         for column in (feature_columns or [])
@@ -180,6 +250,7 @@ def register_model_artifact(
     validation_edge: bool = False,
     validation_summary: dict | None = None,
     dataset_fingerprint_value: str = "",
+    artifact_sha256_value: str = "",
     manifest: dict | None = None,
 ) -> int | None:
     if not model_path:
@@ -187,12 +258,17 @@ def register_model_artifact(
     if training_run_id is None and job_id:
         found = row("SELECT id FROM training_runs WHERE job_id=?", (job_id,))
         training_run_id = int(found["id"]) if found else None
+    artifact_hash = artifact_sha256_value or sha256_file(model_path)
+    artifact_manifest = dict(manifest or {})
+    if artifact_hash:
+        artifact_manifest.setdefault("artifact_sha256", artifact_hash)
+    artifact_manifest.setdefault("source_lineage", source_lineage())
     execute(
         """
         INSERT OR IGNORE INTO model_registry(
             training_run_id,job_id,artifact_type,model_path,symbol,timeframe,source,role,status,
-            validation_edge,validation_summary,dataset_fingerprint,manifest
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
+            validation_edge,validation_summary,dataset_fingerprint,artifact_sha256,manifest
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         """,
         (
             training_run_id,
@@ -207,7 +283,8 @@ def register_model_artifact(
             int(bool(validation_edge)),
             canonical_json(validation_summary or {}),
             dataset_fingerprint_value,
-            canonical_json(manifest or {}),
+            artifact_hash,
+            canonical_json(artifact_manifest),
         ),
     )
     found = row("SELECT * FROM model_registry WHERE model_path=?", (model_path,))
@@ -227,8 +304,10 @@ def register_model_artifact(
         updates["validation_edge"] = 1
     if dataset_fingerprint_value and not found.get("dataset_fingerprint"):
         updates["dataset_fingerprint"] = dataset_fingerprint_value
+    if artifact_hash and not found.get("artifact_sha256"):
+        updates["artifact_sha256"] = artifact_hash
     existing_manifest = decode_json(found.get("manifest"), {})
-    merged_manifest = merge_missing_json(existing_manifest, manifest or {})
+    merged_manifest = merge_missing_json(existing_manifest, artifact_manifest)
     if merged_manifest != existing_manifest:
         updates["manifest"] = canonical_json(merged_manifest)
     if updates:
@@ -307,17 +386,40 @@ def review_model_artifact(model_id: int, *, action: str, reason: str = "") -> di
     if not found:
         raise ValueError("model registry row not found")
     action = (action or "").strip()
-    if action not in {"promote-shadow-champion", "reject", "reset-to-challenger", "retire"}:
-        raise ValueError("action must be promote-shadow-champion, reject, reset-to-challenger, or retire")
+    if action not in {"promote-shadow-champion", "reject", "reset-to-challenger", "retire", "rollback-shadow-champion"}:
+        raise ValueError("action must be promote-shadow-champion, reject, reset-to-challenger, retire, or rollback-shadow-champion")
     reason = (reason or "")[:500]
     if action == "promote-shadow-champion":
         if not found.get("validation_edge"):
             raise ValueError("cannot promote a shadow champion without positive validation-edge evidence")
         if not Path(found.get("model_path") or "").is_file():
             raise ValueError("cannot promote a shadow champion when the artifact file is missing")
+    rollback_target = None
+    if action == "rollback-shadow-champion":
+        if found.get("role") != "champion" or found.get("status") != "shadow_champion":
+            raise ValueError("only the current shadow champion can be rolled back")
+        previous_id = found.get("replaced_champion_id")
+        if not previous_id:
+            raise ValueError("no previous shadow champion lineage is recorded")
+        rollback_target = row("SELECT * FROM model_registry WHERE id=?", (int(previous_id),))
+        if not rollback_target:
+            raise ValueError("previous shadow champion registry row is missing")
+        if not rollback_target.get("validation_edge"):
+            raise ValueError("previous shadow champion no longer has positive validation-edge evidence")
+        if not Path(rollback_target.get("model_path") or "").is_file():
+            raise ValueError("previous shadow champion artifact file is missing")
     with closing(connect()) as conn:
         with conn:
             if action == "promote-shadow-champion":
+                previous = conn.execute(
+                    """
+                    SELECT id FROM model_registry
+                    WHERE artifact_type=? AND symbol=? AND timeframe=? AND source=? AND role='champion'
+                    ORDER BY updated_at DESC LIMIT 1
+                    """,
+                    (found["artifact_type"], found["symbol"], found["timeframe"], found["source"]),
+                ).fetchone()
+                previous_id = int(previous["id"]) if previous else None
                 conn.execute(
                     """
                     UPDATE model_registry
@@ -329,10 +431,28 @@ def review_model_artifact(model_id: int, *, action: str, reason: str = "") -> di
                 conn.execute(
                     """
                     UPDATE model_registry
-                    SET role='champion',status='shadow_champion',review_reason=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                    SET role='champion',status='shadow_champion',replaced_champion_id=?,review_reason=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                    """,
+                    (previous_id, reason, model_id),
+                )
+            elif action == "rollback-shadow-champion":
+                target_id = int(rollback_target["id"])
+                conn.execute(
+                    """
+                    UPDATE model_registry
+                    SET role='challenger',status='shadow_candidate',review_reason=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
                     WHERE id=?
                     """,
                     (reason, model_id),
+                )
+                conn.execute(
+                    """
+                    UPDATE model_registry
+                    SET role='champion',status='shadow_champion',replaced_champion_id=?,review_reason=?,reviewed_at=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP
+                    WHERE id=?
+                    """,
+                    (model_id, reason, target_id),
                 )
             elif action == "reject":
                 conn.execute(
@@ -398,12 +518,15 @@ def backfill_model_registry() -> dict:
         LIMIT 200
         """
     )
+    base_backfill_lineage = source_lineage()
+    base_backfill_lineage["lineage_scope"] = "backfill-time environment only; original training-time lineage is unknown for this legacy artifact"
     for item in candidates:
         config = decode_json(item.get("config"), {})
         metrics = decode_json(item.get("metrics"), {})
         artifact_type = infer_artifact_type(config, metrics)
         validation_summary = validation_summary_from_run(config, metrics)
         validation_edge = bool(validation_summary.get("validation_edge"))
+        backfill_lineage = dict(base_backfill_lineage)
         result = register_model_artifact(
             training_run_id=int(item["id"]),
             job_id=item.get("job_id") or "",
@@ -414,7 +537,7 @@ def backfill_model_registry() -> dict:
             source=item.get("source") or "",
             validation_edge=validation_edge,
             validation_summary=validation_summary,
-            manifest={"backfilled": True, "training_run_id": item.get("id")},
+            manifest={"backfilled": True, "training_run_id": item.get("id"), "source_lineage": backfill_lineage},
         )
         created_or_updated += int(result is not None)
     return {"artifacts_registered_or_updated": created_or_updated, "scanned": len(candidates)}

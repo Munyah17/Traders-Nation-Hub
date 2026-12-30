@@ -57,8 +57,14 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
             rows_seen += len(chunk)
             frame = chunk.copy()
             frame["server_time"] = pd.to_datetime(frame["time_server"], format="%Y.%m.%d %H:%M", errors="coerce")
-            for column in ("open", "high", "low", "close", "volume", "tick_volume", "server_gmt_offset_seconds"):
+            numeric_columns = ["open", "high", "low", "close", "volume", "tick_volume", "spread", "server_gmt_offset_seconds"]
+            for optional_column in ("point", "point_size", "digits"):
+                if optional_column in frame.columns:
+                    numeric_columns.append(optional_column)
+            for column in numeric_columns:
                 frame[column] = pd.to_numeric(frame[column], errors="coerce")
+            if "point_size" not in frame.columns and "point" in frame.columns:
+                frame["point_size"] = frame["point"]
             frame = frame.dropna(subset=["server_time", "open", "high", "low", "close"])
             if frame.empty:
                 continue
@@ -68,6 +74,11 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
                 explicit_utc = pd.to_datetime(frame["time_utc_estimate"], format="%Y.%m.%d %H:%M", errors="coerce")
                 converted = explicit_utc.combine_first(converted)
             frame["timestamp"] = converted.dt.tz_localize("UTC").dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            if "point_size" in frame.columns:
+                frame["spread_price"] = frame["spread"] * frame["point_size"]
+            else:
+                frame["point_size"] = pd.NA
+                frame["spread_price"] = pd.NA
             frame = frame.drop_duplicates(subset=["symbol", "timeframe", "timestamp"], keep="last")
             records = [
                 {
@@ -82,6 +93,14 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
                     "close": float(item.close),
                     "volume": float(item.volume) if pd.notna(item.volume) else 0.0,
                     "tick_volume": float(item.tick_volume) if pd.notna(item.tick_volume) else 0.0,
+                    "spread_points": float(item.spread) if pd.notna(item.spread) else None,
+                    "spread_price": float(item.spread_price) if pd.notna(item.spread_price) else None,
+                    "point_size": float(item.point_size) if pd.notna(item.point_size) else None,
+                    "spread_provenance": (
+                        "observed" if pd.notna(item.spread_price)
+                        else "observed-points-unpriced" if pd.notna(item.spread)
+                        else "unavailable"
+                    ),
                 }
                 for item in frame.itertuples(index=False)
             ]

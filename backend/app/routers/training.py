@@ -2,7 +2,6 @@ import json
 import re
 import statistics
 import threading
-import time
 import uuid
 from datetime import date, datetime, timezone
 from importlib import metadata as package_metadata
@@ -17,25 +16,34 @@ from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, datas
 from ..services.model_governance import (
     backfill_model_registry,
     build_dataset_manifest,
+    feature_columns_hash,
     frame_data_hash,
     list_model_registry,
     register_model_artifact,
     register_training_dataset,
     registry_summary,
     review_model_artifact,
+    sha256_file,
+    source_lineage,
 )
 from ..services.mt5_bars import import_mt5_bars
-from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, train_model
-from ..services.scalp_training import BarrierSpec, ScalpCostModel, evaluate_scalp_models, fit_final_scalp_models, train_scalp_model
+from ..services.outcome_learning import build_outcome_learning_report_cached, snapshot_outcome_learning_evidence
+from ..services.training_pipeline import MODEL_DIR, build_feature_frame, jsonable, predict_latest, timeframe_minutes, train_model
+from ..services.scalp_training import (
+    CALIBRATION_METHOD_V2,
+    DynamicBarrierSpec,
+    ScalpCostModel,
+    evaluate_scalp_models_v2,
+    fit_final_scalp_models_v2,
+    scalp_model_spec,
+    train_scalp_model_v2,
+)
 from ..services.scalp_shadow import evaluate_pending_scalp_shadow, latest_shadow_predictions, refresh_scalp_shadow
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
 JOBS: dict[str, dict] = {}
 JOBS_LOCK = threading.Lock()
-REGISTRY_BACKFILL_INTERVAL_SECONDS = 300
-_registry_backfill_lock = threading.Lock()
-_registry_backfill_at = 0.0
 ALLOWED_INGEST_SOURCES = {"yahoo", "biquote", "dukascopy", "stooq", "mt5"}
 ALLOWED_TRAINING_SOURCES = ALLOWED_INGEST_SOURCES | {"user"}
 ALLOWED_RESEARCH_TIMEFRAMES = {"M1", "M5", "M15", "M30", "H1", "H2", "H4", "H6", "H12", "D1", "D3", "W1", "D14", "D30", "MN1", "MN3", "MN6"}
@@ -330,6 +338,30 @@ def training_status() -> dict:
     }
 
 
+@router.get("/outcome-learning")
+def outcome_learning_report(
+    baseline_min_rows: int = 2012,
+    min_realized: int = 20,
+    min_shadow: int = 50,
+    min_execution_lineage: float = 0.5,
+    min_model_lineage: float = 0.5,
+) -> dict:
+    """Read-only continuous outcome evidence and controlled-challenger readiness gates."""
+    return build_outcome_learning_report_cached(
+        baseline_min_rows=max(100, min(100000, int(baseline_min_rows))),
+        min_realized=max(1, min(1000, int(min_realized))),
+        min_shadow=max(1, min(5000, int(min_shadow))),
+        min_execution_lineage=max(0.0, min(1.0, float(min_execution_lineage))),
+        min_model_lineage=max(0.0, min(1.0, float(min_model_lineage))),
+    )
+
+
+@router.post("/outcome-learning/snapshot", status_code=201)
+def outcome_learning_snapshot() -> dict:
+    """Register an immutable batch of completed outcome evidence without training anything."""
+    return snapshot_outcome_learning_evidence()
+
+
 @router.post("/ingest", status_code=202)
 def ingest_data(payload: IngestRequest) -> dict:
     validate_ingest(payload)
@@ -452,37 +484,50 @@ def write_scalp_shadow_artifact(
     result: dict,
     frame,
     feature_columns: list[str],
-    barriers: BarrierSpec,
+    barriers: DynamicBarrierSpec,
     cost: ScalpCostModel,
 ) -> tuple[str, dict]:
-    final_models = fit_final_scalp_models(frame, feature_columns, barriers=barriers, cost=cost)
+    final_models = fit_final_scalp_models_v2(frame, feature_columns, barriers=barriers, cost=cost)
     validation_edge = scalp_validation_edge(result)
     consensus = consensus_scalp_thresholds(result)
     MODEL_DIR.mkdir(parents=True, exist_ok=True)
     created = datetime.now(timezone.utc)
     safe_name = re.sub(
         r"[^A-Za-z0-9_.-]+", "_",
-        f"scalp_{payload.symbol}_{payload.timeframe}_{payload.source}_{created.strftime('%Y%m%dT%H%M%SZ')}",
+        f"scalp_v2_{payload.symbol}_{payload.timeframe}_{payload.source}_{created.strftime('%Y%m%dT%H%M%SZ')}",
     )
     artifact_path = MODEL_DIR / f"{safe_name}.joblib"
     metadata = {
         "artifact_type": "scalp_shadow",
         "execution_mode": "shadow_only",
+        "label_version": barriers.label_version,
+        "calibration_method": CALIBRATION_METHOD_V2,
         "symbol": payload.symbol.upper(),
         "timeframe": payload.timeframe.upper(),
         "source": payload.source,
         "feature_columns": feature_columns,
+        "feature_hash": feature_columns_hash(feature_columns),
+        "model": scalp_model_spec(),
         "include_macro": payload.include_macro,
         "include_calendar": payload.include_calendar,
-        "barriers": {"stop_distance": barriers.stop_distance, "target_distance": barriers.target_distance, "max_bars": barriers.max_bars},
+        "barriers": {
+            "barrier_type": "dynamic_atr",
+            "stop_atr_mult": barriers.stop_atr_mult,
+            "target_atr_mult": barriers.target_atr_mult,
+            "max_bars": barriers.max_bars,
+            "atr_column": barriers.atr_column,
+            "entry_timing": barriers.entry_timing,
+            "expected_bar_minutes": barriers.expected_bar_minutes,
+        },
         "cost_model": {
-            "spread": cost.spread,
+            "fallback_spread": cost.spread,
             "spread_stress": payload.spread_stress or None,
             "slippage_price_per_side": cost.slippage_price,
             "commission_per_lot": cost.commission_per_lot,
             "contract_size": cost.contract_size,
             "quote_to_account_rate": cost.quote_to_account_rate,
-            "round_trip_cost_price": cost.round_trip_cost_price(),
+            "round_trip_cost_price_at_fallback_spread": cost.round_trip_cost_price(),
+            "spread_provenance_counts": (result.get("cost_model") or {}).get("spread_provenance_counts") or {},
         },
         "validation_edge": validation_edge,
         "consensus_abstention_thresholds": consensus,
@@ -492,15 +537,21 @@ def write_scalp_shadow_artifact(
         "folds": len(result.get("folds") or []),
         "created_at": created.isoformat().replace("+00:00", "Z"),
         "training_rows": len(frame),
+        "training_start_index": 0,
+        "training_end_index_exclusive": len(frame),
         "training_scope": "shadow artifact refit only on the pre-holdout frame when a holdout is reserved; validation evidence comes from walk-forward folds and the same pre-holdout training boundary",
         "data_sha256": frame_data_hash(frame, feature_columns),
         "data_start": frame["timestamp"].iloc[0].isoformat(),
         "data_end": frame["timestamp"].iloc[-1].isoformat(),
-        "warning": "Shadow inference only. Never route this artifact directly into live orders without broker-data validation and successful shadow/demo forward evidence.",
+        "source_lineage": source_lineage(),
+        "warning": "Shadow inference only. v2 labels measure next-open dynamic-ATR fixed-barrier entry quality; they do not fully simulate break-even, trailing, or session-flattening management.",
     }
     joblib.dump({"models": final_models, "metadata": metadata}, artifact_path)
+    artifact_hash = sha256_file(artifact_path)
     summary = {
         "model_path": str(artifact_path),
+        "artifact_sha256": artifact_hash,
+        "label_version": barriers.label_version,
         "validation_edge": validation_edge,
         "consensus_abstention_thresholds": consensus,
         "execution_mode": "shadow_only",
@@ -521,15 +572,13 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
         )
         holdout_bars = int(payload.holdout_bars or 0)
         validation_frame = frame.iloc[:-holdout_bars].copy() if holdout_bars else frame
-        reference_rows = min(max(payload.min_train, 100), len(validation_frame))
-        atr = validation_frame["atr_14"].iloc[:reference_rows].dropna()
-        if len(atr) < 100:
+        if validation_frame["atr_14"].dropna().shape[0] < 100:
             raise RuntimeError("insufficient ATR history to scale scalp barriers")
-        atr_reference = float(atr.median())
-        barriers = BarrierSpec(
-            stop_distance=atr_reference * payload.stop_atr_mult,
-            target_distance=atr_reference * payload.target_atr_mult,
+        barriers = DynamicBarrierSpec(
+            stop_atr_mult=payload.stop_atr_mult,
+            target_atr_mult=payload.target_atr_mult,
             max_bars=payload.max_bars,
+            expected_bar_minutes=timeframe_minutes(payload.timeframe),
         )
         cost = ScalpCostModel(
             spread=payload.spread,
@@ -543,7 +592,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             raise RuntimeError(
                 f"insufficient rows after reserving holdout: {len(validation_frame)} usable, need at least {minimum_rows}"
             )
-        result = train_scalp_model(
+        result = train_scalp_model_v2(
             validation_frame, feature_columns,
             barriers=barriers, cost=cost,
             risk_per_trade_currency=payload.risk_per_trade_currency,
@@ -552,11 +601,9 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             test_size=payload.test_size,
             stress_spread=payload.spread_stress or None,
         )
-        result["atr_reference"] = atr_reference
-        result["atr_reference_rows"] = reference_rows
         if holdout_bars:
-            frozen_models = fit_final_scalp_models(validation_frame, feature_columns, barriers=barriers, cost=cost)
-            result["holdout"] = evaluate_scalp_models(
+            frozen_models = fit_final_scalp_models_v2(validation_frame, feature_columns, barriers=barriers, cost=cost)
+            result["holdout"] = evaluate_scalp_models_v2(
                 frozen_models,
                 frame,
                 feature_columns,
@@ -581,6 +628,11 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             result["shadow_artifact"] = {"execution_mode": "shadow_only", "error": artifact_error}
         governance = {}
         try:
+            validation_start = validation_frame["timestamp"].iloc[0].isoformat() if len(validation_frame) else ""
+            validation_end = validation_frame["timestamp"].iloc[-1].isoformat() if len(validation_frame) else ""
+            holdout_frame = frame.iloc[len(validation_frame):] if holdout_bars else frame.iloc[0:0]
+            holdout_start = holdout_frame["timestamp"].iloc[0].isoformat() if len(holdout_frame) else ""
+            holdout_end = holdout_frame["timestamp"].iloc[-1].isoformat() if len(holdout_frame) else ""
             dataset_manifest = build_dataset_manifest(
                 kind="scalp-triple-barrier",
                 frame=frame,
@@ -589,26 +641,44 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
                 timeframe=payload.timeframe,
                 source=payload.source,
                 horizon_bars=payload.max_bars,
-                label_definition="triple-barrier outcome: whether a fixed-direction position is net-profitable after spread, slippage, and commission before stop/target/time expiry",
-                label_version="triple-barrier-net-outcome-v1",
+                label_definition="v2 triple-barrier outcome: whether a fixed-direction next-open position with decision-bar dynamic ATR stop/target is net-profitable after spread, slippage, and commission before stop/target/time expiry",
+                label_version=barriers.label_version,
                 validation_method=f"expanding purged walk-forward, purge={payload.max_bars} bars, embargo=0, terminal_holdout={holdout_bars} bars",
                 purge_bars=payload.max_bars,
                 embargo_bars=0,
                 cost_model={
-                    "spread": cost.spread,
+                    "fallback_spread": cost.spread,
                     "spread_stress": payload.spread_stress or None,
                     "slippage_price_per_side": cost.slippage_price,
                     "commission_per_lot": cost.commission_per_lot,
                     "contract_size": cost.contract_size,
                     "quote_to_account_rate": cost.quote_to_account_rate,
-                    "round_trip_cost_price": cost.round_trip_cost_price(),
+                    "round_trip_cost_price_at_fallback_spread": cost.round_trip_cost_price(),
+                    "spread_provenance_counts": (result.get("cost_model") or {}).get("spread_provenance_counts") or {},
                 },
                 extra={
                     "stop_atr_mult": payload.stop_atr_mult,
                     "target_atr_mult": payload.target_atr_mult,
-                    "atr_reference": result.get("atr_reference"),
+                    "entry_timing": barriers.entry_timing,
+                    "barrier_type": "dynamic_atr_decision_bar",
                     "holdout_bars": holdout_bars,
                     "validation_rows_before_holdout": len(validation_frame),
+                    "validation_window": {
+                        "start_index": 0,
+                        "end_index_exclusive": len(validation_frame),
+                        "start_timestamp": validation_start,
+                        "end_timestamp": validation_end,
+                    },
+                    "holdout_window": {
+                        "start_index": len(validation_frame) if holdout_bars else None,
+                        "end_index_exclusive": len(frame) if holdout_bars else None,
+                        "start_timestamp": holdout_start,
+                        "end_timestamp": holdout_end,
+                    },
+                    "calibration_method": CALIBRATION_METHOD_V2,
+                    "model": scalp_model_spec(),
+                    "source_lineage": source_lineage(),
+                    "target_boundary": "entry-quality fixed-barrier diagnostic; does not fully simulate break-even, trailing, or session flattening",
                 },
             )
             dataset_fingerprint = register_training_dataset(dataset_manifest)
@@ -632,6 +702,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
                     "fragile_edge": bool(result.get("fragile_edge")),
                 },
                 dataset_fingerprint_value=dataset_fingerprint,
+                artifact_sha256_value=(result.get("shadow_artifact") or {}).get("artifact_sha256") or "",
                 manifest={"dataset_manifest": dataset_manifest, "deployment_boundary": "shadow-only artifact"},
             ) if model_path else None
             governance = {
@@ -787,24 +858,12 @@ def list_training_datasets(limit: int = 30) -> dict:
     }
 
 
-def backfill_registry_if_stale() -> None:
-    """Backfill legacy artifacts at most occasionally; normal reads must stay cheap."""
-    global _registry_backfill_at
-    now = time.monotonic()
-    with _registry_backfill_lock:
-        if now - _registry_backfill_at < REGISTRY_BACKFILL_INTERVAL_SECONDS:
-            return
-    backfill_model_registry()
-    with _registry_backfill_lock:
-        _registry_backfill_at = now
-
-
 @router.get("/registry")
 def training_model_registry(limit: int = 50) -> dict:
-    backfill_registry_if_stale()
     return {
         "items": list_model_registry(limit=limit),
         "summary": registry_summary(),
+        "read_boundary": "Read-only registry inspection does not backfill or mutate governance state; use POST /registry/backfill explicitly for legacy artifact registration.",
     }
 
 

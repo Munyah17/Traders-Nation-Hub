@@ -1,16 +1,24 @@
 {
-  "version": "0.0.63",
+  "version": "0.0.64",
   "increment": "0.0.1",
-  "buildCount": 63,
-  "updatedAt": "2026-12-30T12:32:30.515Z",
+  "buildCount": 64,
+  "updatedAt": "2026-12-30T12:37:27.492Z",
   "history": [
     {
-      "version": "0.0.63",
+      "version": "0.0.64",
       "commit": null,
-      "date": "2026-12-30T12:32:30.515Z",
+      "date": "2026-12-30T12:37:27.492Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.63",
+      "commit": "9dbcd78",
+      "date": "2026-12-30T14:32:30+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add Charts page with candlestick analysis over stored market bars"
     },
     {
       "version": "0.0.62",

@@ -298,15 +298,26 @@ def upsert_market_bars(records: list[dict]) -> int:
         before = conn.total_changes
         conn.executemany(
             """
-            INSERT OR IGNORE INTO market_bars(
-                source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO market_bars(
+                source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume,
+                spread_points,spread_price,point_size,spread_provenance
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(source,symbol,timeframe,timestamp) DO UPDATE SET
+                spread_points=COALESCE(excluded.spread_points,market_bars.spread_points),
+                spread_price=COALESCE(excluded.spread_price,market_bars.spread_price),
+                point_size=COALESCE(excluded.point_size,market_bars.point_size),
+                spread_provenance=CASE
+                    WHEN excluded.spread_points IS NOT NULL OR excluded.spread_price IS NOT NULL THEN excluded.spread_provenance
+                    ELSE market_bars.spread_provenance
+                END
             """,
             [
                 (
                     item["source"], item["symbol"], item.get("source_symbol", item["symbol"]), item["timeframe"],
                     item["timestamp"], item["open"], item["high"], item["low"], item["close"],
                     item.get("volume", 0.0), item.get("tick_volume", 0.0),
+                    item.get("spread_points"), item.get("spread_price"), item.get("point_size"),
+                    item.get("spread_provenance") or ("observed" if item.get("spread_points") is not None or item.get("spread_price") is not None else "unavailable"),
                 )
                 for item in records
             ],

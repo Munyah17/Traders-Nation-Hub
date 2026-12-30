@@ -601,7 +601,7 @@ def train_model(
     safe_name = re.sub(r"[^A-Za-z0-9_.-]+", "_", f"{symbol}_{timeframe}_{source}_{created.strftime('%Y%m%dT%H%M%SZ')}")
     artifact_path = MODEL_DIR / f"{safe_name}.joblib"
     metadata = {
-        "symbol": symbol.upper(),
+        "symbol": normalize_symbol_for_storage(symbol),
         "timeframe": timeframe.upper(),
         "source": source,
         "horizon_bars": horizon_bars,
@@ -668,7 +668,7 @@ def latest_model_path(symbol: str | None = None, timeframe: str | None = None, s
     params = []
     if symbol:
         clauses.append("symbol=?")
-        params.append(symbol.upper())
+        params.append(normalize_symbol_for_storage(symbol))
     if timeframe:
         clauses.append("timeframe=?")
         params.append(timeframe.upper())

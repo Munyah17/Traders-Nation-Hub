@@ -1,16 +1,24 @@
 {
-  "version": "0.0.72",
+  "version": "0.0.73",
   "increment": "0.0.1",
-  "buildCount": 72,
-  "updatedAt": "2026-12-30T17:12:23.508Z",
+  "buildCount": 73,
+  "updatedAt": "2026-12-30T17:13:53.631Z",
   "history": [
     {
-      "version": "0.0.72",
+      "version": "0.0.73",
       "commit": null,
-      "date": "2026-12-30T17:12:23.508Z",
+      "date": "2026-12-30T17:13:53.631Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.72",
+      "commit": "92fa75a",
+      "date": "2026-12-30T19:12:23+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Keep live tunnel config and credentials out of git"
     },
     {
       "version": "0.0.71",

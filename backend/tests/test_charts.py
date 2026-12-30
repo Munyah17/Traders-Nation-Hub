@@ -10,12 +10,15 @@ class TempDatabaseCase(unittest.TestCase):
     def setUp(self):
         self.tempdir = tempfile.TemporaryDirectory()
         self.old_data_dir = db.DATA_DIR
+        self.old_database_path = db.DATABASE_PATH
         db.DATA_DIR = Path(self.tempdir.name)
+        db.DATABASE_PATH = Path(self.tempdir.name) / "test.db"
         db.init_db()
         db.execute("DELETE FROM market_bars")
 
     def tearDown(self):
         db.DATA_DIR = self.old_data_dir
+        db.DATABASE_PATH = self.old_database_path
         self.tempdir.cleanup()
 
 

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.71",
+  "version": "0.0.72",
   "increment": "0.0.1",
-  "buildCount": 71,
-  "updatedAt": "2026-12-30T17:11:18.969Z",
+  "buildCount": 72,
+  "updatedAt": "2026-12-30T17:12:23.508Z",
   "history": [
     {
-      "version": "0.0.71",
+      "version": "0.0.72",
       "commit": null,
-      "date": "2026-12-30T17:11:18.969Z",
+      "date": "2026-12-30T17:12:23.508Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.71",
+      "commit": "0f8db6f",
+      "date": "2026-12-30T19:11:18+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Serve built SPA from backend and add VPS tunnel tooling"
     },
     {
       "version": "0.0.70",

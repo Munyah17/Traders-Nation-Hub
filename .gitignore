@@ -79,3 +79,5 @@ probe-screens/
 
 # frp client binary (downloaded, not committed)
 tools/remote/frpc.exe
+tools/remote/frpc.toml
+backend/data/vps_cred.txt

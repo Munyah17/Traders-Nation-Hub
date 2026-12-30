@@ -86,5 +86,39 @@ class ChartBarTests(TempDatabaseCase):
             chart_bars(symbol="XAUUSD", timeframe="X9")
 
 
+class ChartLiveFeedTests(TempDatabaseCase):
+    def test_live_source_rejects_synthetic(self):
+        from fastapi import HTTPException
+        with self.assertRaises(HTTPException) as raised:
+            chart_bars(symbol="Volatility 75 Index", timeframe="M15", source="live")
+        self.assertEqual(raised.exception.status_code, 422)
+
+    def test_live_source_fetches_and_stores(self):
+        from unittest.mock import patch
+        records = [
+            {"source": "yahoo", "symbol": "EURUSD", "source_symbol": "EURUSD=X", "timeframe": "H1",
+             "timestamp": f"2024-01-01T{index:02d}:00:00Z", "open": 1.1, "high": 1.2, "low": 1.0,
+             "close": 1.15, "volume": 0.0, "tick_volume": 0.0}
+            for index in range(6)
+        ]
+        with patch("backend.app.routers.charts.fetch_yahoo_ohlc", return_value=records):
+            result = chart_bars(symbol="EURUSD", timeframe="H1", source="live", limit=4)
+        self.assertTrue(result["fetched"])
+        self.assertEqual(result["source"], "yahoo")
+        self.assertEqual(len(result["bars"]), 4)
+        self.assertEqual(result["bars"][-1]["timestamp"], "2024-01-01T05:00:00Z")
+        stored = db.row("SELECT COUNT(*) AS count FROM market_bars WHERE source='yahoo' AND symbol='EURUSD'")
+        self.assertEqual(stored["count"], 6)
+
+    def test_live_source_404_when_no_feed_returns(self):
+        from unittest.mock import patch
+        from fastapi import HTTPException
+        with patch("backend.app.routers.charts.fetch_yahoo_ohlc", side_effect=RuntimeError("no result")), \
+             patch("backend.app.routers.charts.fetch_biquote_ohlc", side_effect=RuntimeError("down")):
+            with self.assertRaises(HTTPException) as raised:
+                chart_bars(symbol="NOTAREALPAIR", timeframe="H1", source="live")
+        self.assertEqual(raised.exception.status_code, 404)
+
+
 if __name__ == "__main__":
     unittest.main()

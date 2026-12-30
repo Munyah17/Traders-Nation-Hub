@@ -3,12 +3,25 @@ import json
 from fastapi import APIRouter, HTTPException, Query
 
 from ..db import row, rows
+from ..services.market_data import (
+    BIQUOTE_INTERVALS,
+    CUSTOM_BAR_AGGREGATIONS,
+    YAHOO_INTERVALS,
+    fetch_biquote_ohlc,
+    fetch_yahoo_ohlc,
+    upsert_market_bars,
+)
 from ..services.synthetic_instruments import classify_symbol
 
 router = APIRouter(prefix="/api/charts", tags=["charts"])
 
 VALID_TIMEFRAMES = {"M1", "M2", "M3", "M4", "M5", "M6", "M10", "M12", "M15", "M20", "M30",
                     "H1", "H2", "H3", "H4", "H6", "H8", "H12", "D1", "W1", "MN1"}
+
+PUBLIC_FEEDS = {
+    "yahoo": sorted(set(YAHOO_INTERVALS) | set(CUSTOM_BAR_AGGREGATIONS)),
+    "biquote": sorted(set(BIQUOTE_INTERVALS) | set(CUSTOM_BAR_AGGREGATIONS)),
+}
 
 
 @router.get("/symbols")
@@ -55,7 +68,7 @@ def chart_symbols() -> dict:
             entry["synthetic"] = True
             entry["twenty_four_seven"] = True
         result.append(entry)
-    return {"symbols": result}
+    return {"symbols": result, "public_feeds": PUBLIC_FEEDS}
 
 
 @router.get("/bars")
@@ -69,6 +82,30 @@ def chart_bars(
     timeframe = timeframe.upper()
     if timeframe not in VALID_TIMEFRAMES:
         raise HTTPException(status_code=400, detail=f"unsupported timeframe {timeframe}")
+    if source == "live":
+        if classify_symbol(symbol):
+            raise HTTPException(status_code=422, detail="synthetic indices exist only on their issuing broker's feed; import terminal bars instead")
+        tried = []
+        records = []
+        for name, fetcher in (("yahoo", fetch_yahoo_ohlc), ("biquote", fetch_biquote_ohlc)):
+            try:
+                records = fetcher(symbol, timeframe)
+            except Exception as exc:
+                tried.append(f"{name}: {exc}")
+            if records:
+                break
+        if not records:
+            raise HTTPException(status_code=404, detail=f"no public-feed bars for {symbol} {timeframe}" + (f" ({'; '.join(tried)})" if tried else ""))
+        upsert_market_bars(records)
+        return {
+            "symbol": symbol,
+            "timeframe": timeframe,
+            "source": records[0]["source"],
+            "bars": records[-limit:],
+            "latest_timestamp": records[-1]["timestamp"],
+            "total_bars": len(records),
+            "fetched": True,
+        }
     params: list = [symbol, timeframe]
     where = "symbol=? AND timeframe=?"
     if source:

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.65",
+  "version": "0.0.66",
   "increment": "0.0.1",
-  "buildCount": 65,
-  "updatedAt": "2026-12-30T12:40:27.357Z",
+  "buildCount": 66,
+  "updatedAt": "2026-12-30T12:42:54.663Z",
   "history": [
     {
-      "version": "0.0.65",
+      "version": "0.0.66",
       "commit": null,
-      "date": "2026-12-30T12:40:27.357Z",
+      "date": "2026-12-30T12:42:54.663Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.65",
+      "commit": "bb056c1",
+      "date": "2026-12-30T14:40:27+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Preserve immutable AI history when deleting bots"
     },
     {
       "version": "0.0.64",

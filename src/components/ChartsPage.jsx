@@ -68,6 +68,7 @@ export default function ChartsPage() {
   const chartRef = useRef(null)
   const seriesRef = useRef([])
   const [symbols, setSymbols] = useState([])
+  const [publicFeeds, setPublicFeeds] = useState({})
   const [symbol, setSymbol] = useState('')
   const [source, setSource] = useState('')
   const [timeframe, setTimeframe] = useState('')
@@ -86,6 +87,7 @@ export default function ChartsPage() {
       .then((data) => {
         const list = data?.symbols || []
         setSymbols(list)
+        setPublicFeeds(data?.public_feeds || {})
         if (list.length && !symbol) {
           const preferred = list.find((item) => item.symbol === 'XAUUSD') || list.find((item) => item.coverage.length) || list[0]
           setSymbol(preferred.symbol)
@@ -95,27 +97,40 @@ export default function ChartsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const selected = useMemo(() => symbols.find((item) => item.symbol === symbol), [symbols, symbol])
-  const sources = useMemo(() => [...new Set((selected?.coverage || []).map((item) => item.source))], [selected])
-  const timeframes = useMemo(() => {
-    const coverage = (selected?.coverage || []).filter((item) => !source || item.source === source)
-    return [...new Set(coverage.map((item) => item.timeframe))]
-  }, [selected, source])
-
+  const querySymbol = useMemo(() => {
+    const raw = symbol.trim()
+    if (!raw) return ''
+    if (symbols.some((item) => item.symbol === raw)) return raw
+    return /^[A-Za-z0-9.=^_-]+$/.test(raw) ? raw.toUpperCase() : raw
+  }, [symbol, symbols])
+  const selected = useMemo(() => symbols.find((item) => item.symbol === querySymbol), [symbols, querySymbol])
+  const isSynthetic = Boolean(selected?.synthetic)
+  const storedSources = useMemo(() => [...new Set((selected?.coverage || []).map((item) => item.source))], [selected])
+  const sources = useMemo(() => isSynthetic ? storedSources : ['live', ...storedSources], [isSynthetic, storedSources])
+  const liveTimeframes = useMemo(() => {
+    const preferred = ['M1', 'M5', 'M15', 'M30', 'H1', 'H2', 'H4', 'H6', 'H12', 'D1', 'W1', 'MN1']
+    const supported = new Set(Object.values(publicFeeds).flat())
+    return preferred.filter((item) => !supported.size || supported.has(item))
+  }, [publicFeeds])
   const effectiveSource = sources.includes(source) ? source : (sources.includes('mt5') ? 'mt5' : sources[0] ?? '')
+  const timeframes = useMemo(() => {
+    if (effectiveSource === 'live') return liveTimeframes
+    const coverage = (selected?.coverage || []).filter((item) => !effectiveSource || item.source === effectiveSource)
+    return [...new Set(coverage.map((item) => item.timeframe))]
+  }, [selected, effectiveSource, liveTimeframes])
   const effectiveTimeframe = timeframes.includes(timeframe) ? timeframe : (timeframes.includes('M15') ? 'M15' : timeframes[0] ?? '')
 
   useEffect(() => {
-    if (!symbol || !effectiveTimeframe) return undefined
+    if (!querySymbol || !effectiveTimeframe) return undefined
     let live = true
-    const query = `/api/charts/bars?symbol=${encodeURIComponent(symbol)}&timeframe=${encodeURIComponent(effectiveTimeframe)}&limit=${limit}${effectiveSource ? `&source=${encodeURIComponent(effectiveSource)}` : ''}`
+    const query = `/api/charts/bars?symbol=${encodeURIComponent(querySymbol)}&timeframe=${encodeURIComponent(effectiveTimeframe)}&limit=${limit}${effectiveSource ? `&source=${encodeURIComponent(effectiveSource)}` : ''}`
     Promise.resolve().then(() => { if (live) setLoading(true) })
     api.get(query)
       .then((data) => { if (live) { setPayload(data); setError('') } })
       .catch((err) => { if (live) { setPayload(null); setError(err.message) } })
       .finally(() => { if (live) setLoading(false) })
     return () => { live = false }
-  }, [symbol, effectiveSource, effectiveTimeframe, limit, tick])
+  }, [querySymbol, effectiveSource, effectiveTimeframe, limit, tick])
 
   useEffect(() => {
     if (!containerRef.current) return undefined
@@ -203,17 +218,18 @@ export default function ChartsPage() {
       </div>
       <div className="form-row">
         <label>Symbol
-          <select value={symbol} onChange={(e) => setSymbol(e.target.value)}>
+          <input list="chart-symbols" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="e.g. XAUUSD, EURUSD, AAPL…" />
+          <datalist id="chart-symbols">
             {symbols.map((item) => (
               <option key={item.symbol} value={item.symbol}>
-                {item.symbol}{item.synthetic ? ` (${item.provider})` : ''}{item.coverage.length === 0 ? ' — no bars' : ''}
+                {item.synthetic ? `${item.provider} synthetic` : ''}{item.coverage.length === 0 ? ' — no bars' : ''}
               </option>
             ))}
-          </select>
+          </datalist>
         </label>
         <label>Source
           <select value={effectiveSource} onChange={(e) => setSource(e.target.value)} disabled={!sources.length}>
-            {sources.map((item) => <option key={item} value={item}>{item}</option>)}
+            {sources.map((item) => <option key={item} value={item}>{item === 'live' ? 'live · public feed' : item}</option>)}
           </select>
         </label>
         <label>Timeframe
@@ -235,10 +251,13 @@ export default function ChartsPage() {
         <button type="button" onClick={() => setTick((t) => t + 1)} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
       </div>
       {error && <p className="muted-text" role="alert">{error}</p>}
-      {selected && selected.coverage.length === 0 && (
-        <p className="muted-text">No stored bars for {selected.symbol} — it is configured on a bot but has no imported data yet. Run the terminal bar import for this symbol to chart it.</p>
+      {isSynthetic && (
+        <p className="muted-text">{querySymbol} is a broker-issued synthetic — no public feed exists; chart it from imported terminal bars.</p>
       )}
-      <div ref={containerRef} style={{ height: 420 }} role="img" aria-label={`${symbol} ${effectiveTimeframe} candlestick chart`} />
+      {!isSynthetic && selected && selected.coverage.length === 0 && (
+        <p className="muted-text">No stored bars for {selected.symbol} — configured on a bot without imported data. Use the live public feed or run a terminal bar import.</p>
+      )}
+      <div ref={containerRef} style={{ height: 420 }} role="img" aria-label={`${querySymbol} ${effectiveTimeframe} candlestick chart`} />
       <div className="metric-strip" role="group" aria-label="Latest bar">
         <span>Close <strong>{last ? fmt(last.close) : '—'}</strong></span>
         <span>Δ bar <strong>{change === null ? '—' : `${change >= 0 ? '+' : ''}${fmt(change, 3)}%`}</strong></span>

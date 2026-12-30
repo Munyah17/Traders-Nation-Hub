@@ -83,6 +83,11 @@ const pageCopy = {
     title: 'Trading',
     description: 'Open, modify, and close positions and orders directly through the terminal.',
   },
+  charts: {
+    eyebrow: 'Market Analysis',
+    title: 'Charts',
+    description: 'Candlestick analysis with volume, moving averages, and RSI over stored broker bars or the live public feed.',
+  },
   revenue: {
     eyebrow: 'Performance',
     title: 'Revenue Analytics',
@@ -1960,7 +1965,7 @@ function App() {
   const runningBots = bots.filter((bot) => bot.status === 'running').length
   const effectiveChatAccountId = chatAccountId || String(chatStatus?.mcp_accounts?.[0]?.id || '')
   const connectedAccounts = accounts.filter((account) => ['connected', 'mcp-connected'].includes(account.status)).length
-  const currentPage = pageCopy[tab]
+  const currentPage = pageCopy[tab] || pageCopy.overview
   const recentRiskEvents = events.filter((event) => ['critical', 'warning'].includes(event.severity)).slice(0, 5)
   const catastrophicOverride = risk?.catastrophic_override || {}
   const revenueSummary = revenueAnalytics?.summary || {}

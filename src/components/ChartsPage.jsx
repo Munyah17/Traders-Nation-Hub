@@ -175,7 +175,7 @@ export default function ChartsPage() {
       const volume = track(chart.addSeries(HistogramSeries, {
         priceFormat: { type: 'volume' }, priceScaleId: 'volume',
       }))
-      chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } })
+      volume.priceScale().applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } })
       volume.setData(bars.map((bar) => ({
         time: barTime(bar.timestamp),
         value: bar.tick_volume ?? bar.volume ?? 0,
@@ -195,7 +195,7 @@ export default function ChartsPage() {
         color: '#9a6cf0', lineWidth: 1, priceLineVisible: false,
         priceScaleId: 'rsi', lastValueVisible: true,
       }, 1))
-      chart.priceScale('rsi').applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } })
+      rsiSeries.priceScale().applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } })
       rsiSeries.setData(rsi(bars, 14))
       rsiSeries.createPriceLine({ price: 70, color: '#d4536b', lineStyle: 2, lineWidth: 1, title: '70' })
       rsiSeries.createPriceLine({ price: 30, color: '#2ea06e', lineStyle: 2, lineWidth: 1, title: '30' })

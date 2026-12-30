@@ -1,16 +1,24 @@
 {
-  "version": "0.0.76",
+  "version": "0.0.77",
   "increment": "0.0.1",
-  "buildCount": 76,
-  "updatedAt": "2026-12-30T20:18:36.826Z",
+  "buildCount": 77,
+  "updatedAt": "2026-12-30T20:27:25.349Z",
   "history": [
     {
-      "version": "0.0.76",
+      "version": "0.0.77",
       "commit": null,
-      "date": "2026-12-30T20:18:36.826Z",
+      "date": "2026-12-30T20:27:25.349Z",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.76",
+      "commit": "08317d0",
+      "date": "2026-12-30T22:19:05+02:00",
       "author": "Munyah17",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Add API-token entry dialog; distinguish 401 from unreachable backend"
     },
     {
       "version": "0.0.75",

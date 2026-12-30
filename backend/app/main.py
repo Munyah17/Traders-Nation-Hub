@@ -57,22 +57,6 @@ async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
             pass
         await asyncio.sleep(interval_seconds)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-        "http://localhost:5174",
-        "http://127.0.0.1:5174",
-        "http://localhost:4173",
-        "http://127.0.0.1:4173",
-    ],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-
 @app.on_event("startup")
 async def startup() -> None:
     global collector_task, event_monitor_task, outcome_task
@@ -100,11 +84,31 @@ async def shutdown() -> None:
 @app.middleware("http")
 async def optional_bearer_auth(request: Request, call_next):
     required = os.environ.get("MONEYMORE_API_TOKEN", "").strip()
-    if required and request.url.path.startswith("/api/"):
+    if required and request.method != "OPTIONS" and request.url.path.startswith("/api/"):
         expected = f"Bearer {required}"
         if request.headers.get("authorization", "") != expected:
             return JSONResponse(status_code=401, content={"detail": "invalid or missing bearer token"})
     return await call_next(request)
+
+
+# Starlette wraps middleware in reverse registration order — the LAST
+# registered middleware is OUTERMOST. CORS must stay outermost so it can
+# answer OPTIONS preflights and decorate auth's early 401 responses with
+# CORS headers (otherwise browsers see a network error, not a 401).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:5173",
+        "http://127.0.0.1:5173",
+        "http://localhost:5174",
+        "http://127.0.0.1:5174",
+        "http://localhost:4173",
+        "http://127.0.0.1:4173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/api/health")

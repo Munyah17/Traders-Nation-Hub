@@ -1,16 +1,24 @@
 {
-  "version": "0.0.67",
+  "version": "0.0.68",
   "increment": "0.0.1",
-  "buildCount": 67,
-  "updatedAt": "2026-12-30T12:55:54.228Z",
+  "buildCount": 68,
+  "updatedAt": "2026-12-30T12:56:36.019Z",
   "history": [
     {
-      "version": "0.0.67",
+      "version": "0.0.68",
       "commit": null,
-      "date": "2026-12-30T12:55:54.228Z",
+      "date": "2026-12-30T12:56:36.019Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.67",
+      "commit": "e381dfb",
+      "date": "2026-12-30T14:55:54+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Fix test isolation: test_charts must swap DATABASE_PATH too"
     },
     {
       "version": "0.0.66",

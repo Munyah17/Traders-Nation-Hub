@@ -164,11 +164,10 @@ The dashboard has a chat page (nav id `chat`) backed by `backend/app/routers/cha
 
 This workspace intentionally uses a small curated skill set. Do not bulk-install hundreds of third-party skills into the project; doing so previously put more than 2,000 skill files under `.agents/skills` and made sessions slow. The active local copies live in ignored directories:
 
-- `.agents/skills/`: trading, position-sizing, backtest, market-data, and UI skills required by existing cross-tool symlinks.
+- `.agents/skills/`: trading, position-sizing, backtest, and market-data skills required by existing cross-tool integrations. Non-trading UI/design/writing/reference skills were deliberately removed because they slowed sessions and increased token use; do not reinstall them unless the user explicitly asks.
 - `.devin/skills/`: six curated project skills for MQL5, MetaTrader validation, backtesting, ML pipelines, forex context, and candle/time-series correctness.
-- `.agents/skills-archive/`: inactive local archive of the former bulk installation; do not load it as project skills.
 
-`.devin/config.json` disables unrelated Claude/Codex/Kiro/Windsurf/Copilot imports for this repository while keeping standard `AGENTS.md` rules. Keep skill usage selective and relevant to the user's prompt.
+`.devin/config.json` disables unrelated Claude/Codex/Kiro/Windsurf/Copilot imports for this repository while keeping standard `AGENTS.md` rules. Keep skill usage selective and relevant to the user's prompt. Do not bulk-install or globally synchronize third-party reference skills into user-level agent configuration directories.
 
 ## Git workflow
 

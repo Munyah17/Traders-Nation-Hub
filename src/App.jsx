@@ -1019,6 +1019,8 @@ function App() {
   const [eaStatus, setEaStatus] = useState(null)
   const [revenueAnalytics, setRevenueAnalytics] = useState(null)
   const [error, setError] = useState('')
+  const [needsToken, setNeedsToken] = useState(false)
+  const [tokenInput, setTokenInput] = useState('')
   const [notice, setNotice] = useState('')
   const [busy, setBusy] = useState('')
   const [refreshing, setRefreshing] = useState(false)
@@ -1121,12 +1123,24 @@ function App() {
   }, [])
 
   const load = useCallback(async () => {
-    const nextHealth = await safe(api.get('/api/health'), null)
+    let nextHealth = null
+    let healthUnauthorized = false
+    try {
+      nextHealth = await api.get('/api/health')
+    } catch (err) {
+      healthUnauthorized = err?.status === 401
+    }
     setHealth(nextHealth)
     if (!nextHealth) {
-      setError(`Backend is not reachable at ${api.base}. Data on this page is frozen at the last successful update. Start the backend with: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`)
+      if (healthUnauthorized) {
+        setNeedsToken(true)
+        setError('')
+      } else {
+        setError(`Backend is not reachable at ${api.base}. Data on this page is frozen at the last successful update. Start the backend with: python -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000`)
+      }
       return
     }
+    setNeedsToken(false)
     setError('')
     const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextOutcomeLearning, nextSpreadQuality, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
@@ -1210,6 +1224,17 @@ function App() {
        failed health check made frozen data look freshly updated in the header */
     setLastUpdated(new Date())
   }, [safe])
+
+  const saveApiToken = useCallback(() => {
+    const value = tokenInput.trim()
+    if (!value) return
+    try {
+      window.localStorage.setItem('moneymore_api_token', value)
+    } catch { /* storage unavailable — token will not persist */ }
+    setTokenInput('')
+    setNeedsToken(false)
+    load()
+  }, [tokenInput, load])
 
   useEffect(() => {
     if (paused) return undefined
@@ -4111,6 +4136,41 @@ function App() {
         dialogRef={reportDialogRef}
         onClose={closeTesterReport}
       />
+
+      {needsToken && (
+        <div className="dialog-layer">
+          <section
+            className="confirm-dialog"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="token-dialog-title"
+          >
+            <span className="eyebrow">Authentication</span>
+            <h2 id="token-dialog-title">API token required</h2>
+            <p>The backend at {api.base} requires an API token. Paste it below to connect this browser. The token is stored in local storage only.</p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault()
+                saveApiToken()
+              }}
+            >
+              <input
+                type="password"
+                name="api-token"
+                autoComplete="off"
+                placeholder="MONEYMORE_API_TOKEN"
+                value={tokenInput}
+                onChange={(e) => setTokenInput(e.target.value)}
+                autoFocus
+                style={{ width: '100%', marginTop: 14 }}
+              />
+              <div className="dialog-actions">
+                <button type="submit" className="primary" disabled={!tokenInput.trim()}>Connect</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
 
       {confirmation && (
         <div className="dialog-layer">

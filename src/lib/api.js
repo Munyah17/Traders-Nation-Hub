@@ -20,7 +20,9 @@ async function request(path, options = {}) {
     data = { detail: text }
   }
   if (!response.ok) {
-    throw new Error(data?.detail || `Request failed with ${response.status}`)
+    const err = new Error(data?.detail || `Request failed with ${response.status}`)
+    err.status = response.status
+    throw err
   }
   return data
 }

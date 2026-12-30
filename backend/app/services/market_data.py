@@ -291,39 +291,161 @@ def http_get(url: str, *, params: dict | None = None, timeout: int = HTTP_TIMEOU
     return response
 
 
-def upsert_market_bars(records: list[dict]) -> int:
+def normalize_symbol_for_storage(value: str) -> str:
+    """Canonicalize simple forex tickers while preserving case-sensitive broker names.
+
+    MT5 synthetic instruments often contain spaces/punctuation and are case-sensitive
+    broker symbols. Simple alphanumeric forex tickers remain uppercase for backwards
+    compatibility with the historical database.
+    """
+    raw = str(value or "").strip()
+    return raw.upper() if raw.isalnum() else raw
+
+
+def normalized_bar_context(item: dict) -> tuple:
+    try:
+        account_login = int(item.get("account_login") or 0)
+    except (TypeError, ValueError):
+        account_login = 0
+    return (
+        str(item.get("broker_server") or "").strip(),
+        str(item.get("broker_company") or "").strip(),
+        account_login,
+        str(item.get("server_timezone_model") or "").strip(),
+    )
+
+
+def context_is_known(context: tuple) -> bool:
+    server, company, account_login, timezone_model = context
+    return bool(server or company or account_login or timezone_model)
+
+
+def upsert_market_bars_detailed(records: list[dict]) -> dict:
+    """Upsert bars without erasing spread or broker-context provenance.
+
+    The historical uniqueness key does not include broker context. To avoid silently
+    mixing incompatible broker/server histories in one series, rows carrying a new
+    non-empty context that conflicts with an existing non-empty context are rejected
+    for that series. Blank-context public/proxy rows remain allowed, but they never
+    erase an observed broker context.
+    """
+    detail = {
+        "received": len(records),
+        "written": 0,
+        "rows_rejected": 0,
+        "context_conflicts": 0,
+        "legacy_mixed_series": 0,
+        "conflict_examples": [],
+    }
     if not records:
-        return 0
+        return detail
+
+    normalized_records = []
+    for item in records:
+        raw_symbol = str(item.get("symbol") or "").strip()
+        copied = dict(item)
+        copied["symbol"] = normalize_symbol_for_storage(raw_symbol)
+        copied["source_symbol"] = str(item.get("source_symbol") or raw_symbol)
+        normalized_records.append(copied)
+    records = normalized_records
+
+    prepared = []
+    series_keys = sorted({(item["source"], str(item["symbol"]), str(item["timeframe"]).upper()) for item in records})
     with closing(connect()) as conn:
-        before = conn.total_changes
-        conn.executemany(
-            """
-            INSERT INTO market_bars(
-                source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume,
-                spread_points,spread_price,point_size,spread_provenance
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            ON CONFLICT(source,symbol,timeframe,timestamp) DO UPDATE SET
-                spread_points=COALESCE(excluded.spread_points,market_bars.spread_points),
-                spread_price=COALESCE(excluded.spread_price,market_bars.spread_price),
-                point_size=COALESCE(excluded.point_size,market_bars.point_size),
-                spread_provenance=CASE
-                    WHEN excluded.spread_points IS NOT NULL OR excluded.spread_price IS NOT NULL THEN excluded.spread_provenance
-                    ELSE market_bars.spread_provenance
-                END
-            """,
-            [
-                (
-                    item["source"], item["symbol"], item.get("source_symbol", item["symbol"]), item["timeframe"],
-                    item["timestamp"], item["open"], item["high"], item["low"], item["close"],
-                    item.get("volume", 0.0), item.get("tick_volume", 0.0),
-                    item.get("spread_points"), item.get("spread_price"), item.get("point_size"),
-                    item.get("spread_provenance") or ("observed" if item.get("spread_points") is not None or item.get("spread_price") is not None else "unavailable"),
-                )
-                for item in records
-            ],
-        )
-        conn.commit()
-        return conn.total_changes - before
+        existing_contexts = {}
+        for series in series_keys:
+            context_rows = conn.execute(
+                """
+                SELECT DISTINCT broker_server,broker_company,account_login,server_timezone_model
+                FROM market_bars
+                WHERE source=? AND symbol=? AND timeframe=?
+                  AND (broker_server!='' OR broker_company!='' OR account_login!=0 OR server_timezone_model!='')
+                """,
+                series,
+            ).fetchall()
+            contexts = {
+                (str(item[0] or ""), str(item[1] or ""), int(item[2] or 0), str(item[3] or ""))
+                for item in context_rows
+            }
+            existing_contexts[series] = contexts
+
+        rejected_series = set()
+        for item in records:
+            series = (item["source"], str(item["symbol"]), str(item["timeframe"]).upper())
+            incoming = normalized_bar_context(item)
+            existing = existing_contexts.get(series) or set()
+            if len(existing) > 1:
+                detail["legacy_mixed_series"] += 1
+            if context_is_known(incoming) and existing and incoming not in existing:
+                rejected_series.add(series)
+                detail["rows_rejected"] += 1
+                if len(detail["conflict_examples"]) < 5:
+                    detail["conflict_examples"].append({
+                        "series": {"source": series[0], "symbol": series[1], "timeframe": series[2]},
+                        "incoming_context": {
+                            "broker_server": incoming[0], "broker_company": incoming[1],
+                            "account_login": incoming[2], "server_timezone_model": incoming[3],
+                        },
+                        "existing_contexts": [
+                            {
+                                "broker_server": context[0], "broker_company": context[1],
+                                "account_login": context[2], "server_timezone_model": context[3],
+                            }
+                            for context in sorted(existing)
+                        ][:4],
+                    })
+                continue
+            prepared.append(item)
+            if context_is_known(incoming):
+                existing_contexts.setdefault(series, set()).add(incoming)
+        detail["context_conflicts"] = len(rejected_series)
+
+        if prepared:
+            before = conn.total_changes
+            conn.executemany(
+                """
+                INSERT INTO market_bars(
+                    source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume,
+                    spread_points,spread_price,point_size,spread_provenance,
+                    broker_server,broker_company,account_login,server_timezone_model,import_batch
+                ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                ON CONFLICT(source,symbol,timeframe,timestamp) DO UPDATE SET
+                    spread_points=COALESCE(excluded.spread_points,market_bars.spread_points),
+                    spread_price=COALESCE(excluded.spread_price,market_bars.spread_price),
+                    point_size=COALESCE(excluded.point_size,market_bars.point_size),
+                    spread_provenance=CASE
+                        WHEN excluded.spread_points IS NOT NULL OR excluded.spread_price IS NOT NULL THEN excluded.spread_provenance
+                        ELSE market_bars.spread_provenance
+                    END,
+                    broker_server=COALESCE(NULLIF(excluded.broker_server,''),market_bars.broker_server),
+                    broker_company=COALESCE(NULLIF(excluded.broker_company,''),market_bars.broker_company),
+                    account_login=COALESCE(NULLIF(excluded.account_login,0),market_bars.account_login),
+                    server_timezone_model=COALESCE(NULLIF(excluded.server_timezone_model,''),market_bars.server_timezone_model),
+                    import_batch=COALESCE(NULLIF(excluded.import_batch,''),market_bars.import_batch)
+                """,
+                [
+                    (
+                        item["source"], str(item["symbol"]), item.get("source_symbol", item["symbol"]), str(item["timeframe"]).upper(),
+                        item["timestamp"], item["open"], item["high"], item["low"], item["close"],
+                        item.get("volume", 0.0), item.get("tick_volume", 0.0),
+                        item.get("spread_points"), item.get("spread_price"), item.get("point_size"),
+                        item.get("spread_provenance") or ("observed" if item.get("spread_points") is not None or item.get("spread_price") is not None else "unavailable"),
+                        str(item.get("broker_server") or "").strip(),
+                        str(item.get("broker_company") or "").strip(),
+                        int(item.get("account_login") or 0),
+                        str(item.get("server_timezone_model") or "").strip(),
+                        str(item.get("import_batch") or "").strip(),
+                    )
+                    for item in prepared
+                ],
+            )
+            conn.commit()
+            detail["written"] = conn.total_changes - before
+    return detail
+
+
+def upsert_market_bars(records: list[dict]) -> int:
+    return int(upsert_market_bars_detailed(records)["written"])
 
 
 def upsert_macro_values(records: list[dict]) -> int:

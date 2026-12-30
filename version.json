@@ -1,16 +1,24 @@
 {
-  "version": "0.0.69",
+  "version": "0.0.70",
   "increment": "0.0.1",
-  "buildCount": 69,
-  "updatedAt": "2026-12-30T14:07:48.731Z",
+  "buildCount": 70,
+  "updatedAt": "2026-12-30T14:50:24.104Z",
   "history": [
     {
-      "version": "0.0.69",
+      "version": "0.0.70",
       "commit": null,
-      "date": "2026-12-30T14:07:48.731Z",
+      "date": "2026-12-30T14:50:24.104Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.69",
+      "commit": "43568b9",
+      "date": "2026-12-30T16:07:48+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Add Force Refresh control for hard cache-clearing reload"
     },
     {
       "version": "0.0.68",

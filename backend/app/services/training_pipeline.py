@@ -23,6 +23,7 @@ from sklearn.preprocessing import StandardScaler
 
 from ..config import DATA_DIR
 from ..db import rows
+from .market_data import normalize_symbol_for_storage
 from .model_governance import build_dataset_manifest, registry_state_for_model_path, shadow_champion_model_path
 
 MODEL_DIR = DATA_DIR / "models"
@@ -82,12 +83,13 @@ def jsonable(value: Any) -> Any:
 def load_bars(symbol: str, timeframe: str, source: str) -> pd.DataFrame:
     data = rows(
         """
-        SELECT timestamp,open,high,low,close,volume,tick_volume,spread_points,spread_price,point_size,spread_provenance
+        SELECT timestamp,open,high,low,close,volume,tick_volume,spread_points,spread_price,point_size,spread_provenance,
+               broker_server,broker_company,account_login,server_timezone_model,import_batch
         FROM market_bars
-        WHERE symbol=? AND timeframe=? AND source=?
+        WHERE (symbol=? OR source_symbol=?) AND timeframe=? AND source=?
         ORDER BY timestamp
         """,
-        (symbol.upper(), timeframe.upper(), source),
+        (normalize_symbol_for_storage(symbol), str(symbol or "").strip(), timeframe.upper(), source),
     )
     if not data:
         raise RuntimeError(f"no stored {source} bars for {symbol} {timeframe}; run data ingestion first")

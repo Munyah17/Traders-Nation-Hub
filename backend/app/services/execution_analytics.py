@@ -140,6 +140,8 @@ def execution_telemetry() -> dict:
     parsed = parse_execution_lines(read_tail_lines(path))
     attempts = [item for item in parsed if item.get("row_type") == "attempt"]
     transactions = [item for item in parsed if item.get("row_type") == "transaction"]
+    stop_modifications = [item for item in parsed if item.get("row_type") == "stop-modification"]
+    exit_intents = [item for item in parsed if item.get("row_type") == "exit-intent"]
     successful = [item for item in attempts if item.get("extra_fields", {}).get("opened") == "true"]
     failed = [item for item in attempts if item.get("extra_fields", {}).get("opened") != "true"]
     slippage = [item["slippage_points"] for item in attempts if item.get("slippage_points") is not None]
@@ -148,6 +150,8 @@ def execution_telemetry() -> dict:
         f"{item.get('retcode') or 'local'} {item.get('retcode_description') or 'validation rejected'}"
         for item in failed
     )
+    stop_event_counter = Counter(item.get("event") or "unknown" for item in stop_modifications)
+    exit_event_counter = Counter(item.get("event") or "unknown" for item in exit_intents)
     by_order = defaultdict(list)
     for item in transactions:
         if item.get("order"):
@@ -171,6 +175,14 @@ def execution_telemetry() -> dict:
             "failed_attempts": len(failed),
             "success_rate": len(successful) / len(attempts) if attempts else None,
             "transactions": len(transactions),
+            "stop_modifications": len(stop_modifications),
+            "break_even_locks": int(stop_event_counter.get("break-even lock", 0)),
+            "trailing_stop_updates": int(stop_event_counter.get("trailing stop", 0)),
+            "exit_intents": len(exit_intents),
+            "exit_events": [
+                {"reason": reason, "count": count}
+                for reason, count in exit_event_counter.most_common(8)
+            ],
             "linked_attempts": linked_attempts,
             "avg_signed_slippage_points": sum(slippage) / len(slippage) if slippage else None,
             "avg_abs_slippage_points": sum(abs(value) for value in slippage) / len(slippage) if slippage else None,
@@ -185,4 +197,6 @@ def execution_telemetry() -> dict:
         "by_symbol": summarize_symbol_attempts(attempts),
         "latest_attempts": list(reversed(attempts[-MAX_ROWS_RETURNED:])),
         "latest_transactions": list(reversed(transactions[-MAX_ROWS_RETURNED:])),
+        "latest_stop_modifications": list(reversed(stop_modifications[-MAX_ROWS_RETURNED:])),
+        "latest_exit_intents": list(reversed(exit_intents[-MAX_ROWS_RETURNED:])),
     }

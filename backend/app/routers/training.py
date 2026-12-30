@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from ..db import execute, row, rows
 from ..services.knowledge_base import ingest_file_material, ingest_link_material, ingest_text_material, knowledge_summary, list_knowledge_items
-from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage
+from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage, normalize_symbol_for_storage
 from ..services.model_governance import (
     backfill_model_registry,
     build_dataset_manifest,
@@ -39,6 +39,8 @@ from ..services.scalp_training import (
     train_scalp_model_v2,
 )
 from ..services.scalp_shadow import evaluate_pending_scalp_shadow, latest_shadow_predictions, refresh_scalp_shadow
+from ..services.spread_quality import build_spread_quality_report
+from ..services.simulator_validation import validate_ea_management_simulator
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -190,7 +192,7 @@ def run_ingest_job(job_id: str, payload: IngestRequest) -> None:
                 combined["totals"]["errors"] += 1
                 combined["results"].append({"source": "mt5", "ok": False, "error": str(exc)[:500]})
         public_result = ingest_training_pack(
-            symbol=payload.symbol.upper(),
+            symbol=normalize_symbol_for_storage(payload.symbol),
             timeframe=payload.timeframe.upper(),
             market_sources=public_sources,
             include_macro=payload.include_macro,
@@ -210,7 +212,7 @@ def run_train_job(job_id: str, payload: TrainRequest) -> None:
     execute("UPDATE training_runs SET status=? WHERE job_id=?", ("running", job_id))
     try:
         result = train_model(
-            symbol=payload.symbol.upper(),
+            symbol=normalize_symbol_for_storage(payload.symbol),
             timeframe=payload.timeframe.upper(),
             source=payload.source,
             horizon_bars=payload.horizon_bars,
@@ -336,6 +338,22 @@ def training_status() -> dict:
             "risk_boundary": "learning evidence never relaxes drawdown, catastrophic, break-even, kill-switch, news, or high-impact-event controls",
         },
     }
+
+
+@router.get("/spread-quality")
+def spread_quality_report() -> dict:
+    """Read-only spread provenance, distribution, and conservative fallback evidence."""
+    return build_spread_quality_report()
+
+
+@router.get("/ea-management-validation")
+def ea_management_validation_report(
+    symbol: str | None = None,
+    timeframe: str | None = None,
+    limit: int = 200,
+) -> dict:
+    """Validate the bar-only v3 management simulator against realized round trips."""
+    return validate_ea_management_simulator(symbol=symbol, timeframe=timeframe, limit=limit)
 
 
 @router.get("/outcome-learning")
@@ -502,7 +520,7 @@ def write_scalp_shadow_artifact(
         "execution_mode": "shadow_only",
         "label_version": barriers.label_version,
         "calibration_method": CALIBRATION_METHOD_V2,
-        "symbol": payload.symbol.upper(),
+        "symbol": normalize_symbol_for_storage(payload.symbol),
         "timeframe": payload.timeframe.upper(),
         "source": payload.source,
         "feature_columns": feature_columns,
@@ -564,7 +582,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
     execute("UPDATE training_runs SET status=? WHERE job_id=?", ("running", job_id))
     try:
         frame, feature_columns = build_feature_frame(
-            symbol=payload.symbol.upper(),
+            symbol=normalize_symbol_for_storage(payload.symbol),
             timeframe=payload.timeframe.upper(),
             source=payload.source,
             include_macro=payload.include_macro,
@@ -750,7 +768,7 @@ def scalp_train(payload: ScalpTrainRequest) -> dict:
         VALUES(?,?,?,?,?,?,?)
         """,
         (
-            job["id"], "queued", payload.symbol.upper(), payload.timeframe.upper(), payload.source,
+            job["id"], "queued", normalize_symbol_for_storage(payload.symbol), payload.timeframe.upper(), payload.source,
             payload.max_bars, json.dumps({"kind": "scalp-train", **payload.model_dump(mode="json")}),
         ),
     )
@@ -792,7 +810,7 @@ def train(payload: TrainRequest) -> dict:
         VALUES(?,?,?,?,?,?,?)
         """,
         (
-            job["id"], "queued", payload.symbol.upper(), payload.timeframe.upper(), payload.source,
+            job["id"], "queued", normalize_symbol_for_storage(payload.symbol), payload.timeframe.upper(), payload.source,
             payload.horizon_bars, json.dumps(payload.model_dump(mode="json")),
         ),
     )

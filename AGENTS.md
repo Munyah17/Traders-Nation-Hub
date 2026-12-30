@@ -169,6 +169,8 @@ This workspace intentionally uses a small curated skill set. Do not bulk-install
 
 `.devin/config.json` disables unrelated Claude/Codex/Kiro/Windsurf/Copilot imports for this repository while keeping standard `AGENTS.md` rules. Keep skill usage selective and relevant to the user's prompt. Do not bulk-install or globally synchronize third-party reference skills into user-level agent configuration directories.
 
+Skill invocation budget: for any implementation or debugging task, invoke at most two skills per feature/function unless the user explicitly approves more. Choose the most specific project skills, never load general reference skills “just in case,” and do not invoke any skill for trivial edits where existing project conventions are already clear. If several skills appear relevant, use the two most relevant and ignore the rest.
+
 ## Git workflow
 
 The GitHub remote is `https://github.com/Munyah17/Traders-Nation-Hub.git` (branch `main`).

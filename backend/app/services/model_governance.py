@@ -18,8 +18,14 @@ from typing import Any
 
 from ..config import PROJECT_ROOT
 from ..db import connect, execute, row, rows
+from .market_data import normalize_symbol_for_storage
 
 SHADOW_STATUSES = {"shadow_candidate", "shadow_champion", "rejected", "retired"}
+CORRECTED_SCALP_LABEL_VERSIONS = {
+    "scalp-triple-barrier-dynamic-atr-next-open-v2",
+    "scalp-ea-management-next-open-ohlc-v3",
+}
+MIN_SHADOW_CHAMPION_FORWARD_EPISODES = 5
 
 
 def utc_now_iso() -> str:
@@ -121,6 +127,14 @@ def frame_data_hash(frame, feature_columns: list[str] | None = None) -> str:
             hasher.update(frame[value_columns].to_numpy(dtype=float, copy=True).tobytes())
         except (TypeError, ValueError):
             hasher.update(frame[value_columns].to_csv(index=False).encode("utf-8"))
+    context_columns = [
+        column
+        for column in ("broker_server", "broker_company", "account_login", "server_timezone_model", "spread_provenance")
+        if column in frame
+    ]
+    if context_columns:
+        hasher.update(canonical_json(context_columns).encode("utf-8"))
+        hasher.update(frame[context_columns].fillna("").astype(str).to_csv(index=False).encode("utf-8"))
     return hasher.hexdigest()
 
 
@@ -161,9 +175,21 @@ def build_dataset_manifest(
     extra: dict | None = None,
 ) -> dict:
     timestamps = frame["timestamp"] if "timestamp" in frame else []
+    context_columns = [
+        column
+        for column in ("broker_server", "broker_company", "account_login", "server_timezone_model", "import_batch", "spread_provenance")
+        if column in frame
+    ]
+    market_contexts = []
+    if context_columns and len(frame):
+        context_frame = frame[context_columns].fillna("").astype(str)
+        for values, count in context_frame.value_counts().head(20).items():
+            if not isinstance(values, tuple):
+                values = (values,)
+            market_contexts.append({**dict(zip(context_columns, values)), "rows": int(count)})
     manifest = {
         "kind": kind,
-        "symbol": symbol.upper(),
+        "symbol": normalize_symbol_for_storage(symbol),
         "timeframe": timeframe.upper(),
         "source": source,
         "horizon_bars": int(horizon_bars or 0),
@@ -180,6 +206,7 @@ def build_dataset_manifest(
         "data_start": timestamps.iloc[0].isoformat() if len(frame) else "",
         "data_end": timestamps.iloc[-1].isoformat() if len(frame) else "",
         "data_sha256": frame_data_hash(frame, feature_columns) if len(frame) else "",
+        "market_contexts": market_contexts,
         "created_at": utc_now_iso(),
         "extra": extra or {},
     }
@@ -275,7 +302,7 @@ def register_model_artifact(
             job_id,
             artifact_type,
             model_path,
-            symbol.upper(),
+            normalize_symbol_for_storage(symbol),
             timeframe.upper(),
             source,
             "challenger",
@@ -343,7 +370,7 @@ def shadow_champion_model_path(artifact_type: str, symbol: str | None = None, ti
     params: list[str] = [artifact_type]
     if symbol:
         clauses.append("symbol=?")
-        params.append(symbol.upper())
+        params.append(normalize_symbol_for_storage(symbol))
     if timeframe:
         clauses.append("timeframe=?")
         params.append(timeframe.upper())
@@ -381,6 +408,75 @@ def registry_summary() -> dict:
     }
 
 
+def registry_lineage_gate_report(found: dict) -> dict:
+    """Minimum lineage/artifact-integrity gates for scalp shadow-champion promotion."""
+    manifest = decode_json(found.get("manifest"), {})
+    dataset_manifest = decode_json(manifest.get("dataset_manifest"), {}) if isinstance(manifest.get("dataset_manifest"), str) else (manifest.get("dataset_manifest") or {})
+    if not isinstance(dataset_manifest, dict):
+        dataset_manifest = {}
+    dataset_fingerprint = found.get("dataset_fingerprint") or dataset_manifest.get("fingerprint") or ""
+    dataset_row = row("SELECT fingerprint,data_sha256,manifest FROM training_datasets WHERE fingerprint=?", (dataset_fingerprint,)) if dataset_fingerprint else None
+    stored_dataset_manifest = decode_json((dataset_row or {}).get("manifest"), {}) if dataset_row else {}
+    label_version = (
+        dataset_manifest.get("label_version")
+        or stored_dataset_manifest.get("label_version")
+        or manifest.get("label_version")
+        or ""
+    )
+    source_lineage_value = (
+        manifest.get("source_lineage")
+        or (dataset_manifest.get("extra") or {}).get("source_lineage")
+        or (stored_dataset_manifest.get("extra") or {}).get("source_lineage")
+        or {}
+    )
+    artifact_path = found.get("model_path") or ""
+    artifact_exists = bool(artifact_path and Path(artifact_path).is_file())
+    recorded_hash = found.get("artifact_sha256") or manifest.get("artifact_sha256") or ""
+    actual_hash = sha256_file(artifact_path) if artifact_exists else ""
+    checks = {
+        "artifact_file_exists": artifact_exists,
+        "artifact_sha256_recorded": bool(recorded_hash),
+        "artifact_sha256_matches_file": bool(recorded_hash and actual_hash and recorded_hash == actual_hash),
+        "dataset_fingerprint_recorded": bool(dataset_fingerprint),
+        "dataset_registered": bool(dataset_row),
+        "dataset_hash_recorded": bool((dataset_row or {}).get("data_sha256") or dataset_manifest.get("data_sha256")),
+        "corrected_label_version": label_version in CORRECTED_SCALP_LABEL_VERSIONS,
+        "source_lineage_present": bool(source_lineage_value.get("git_commit") or source_lineage_value.get("captured_at")),
+        "validation_edge_positive": bool(found.get("validation_edge")),
+    }
+    missing = [key for key, passed in checks.items() if not passed]
+    return {
+        "passed": not missing,
+        "checks": checks,
+        "missing": missing,
+        "label_version": label_version,
+        "dataset_fingerprint": dataset_fingerprint,
+    }
+
+
+def shadow_forward_episode_count(model_path: str, since: str = "") -> int:
+    clauses = [
+        "o.model_path=?",
+        "o.outcome_role='selected'",
+        "o.hit!=''",
+        "o.net_r IS NOT NULL",
+    ]
+    params: list[str] = [model_path]
+    if since:
+        clauses.append("datetime(p.created_at)>=datetime(?)")
+        params.append(since)
+    found = row(
+        f"""
+        SELECT COUNT(DISTINCT p.id) AS count
+        FROM scalp_shadow_outcomes o
+        JOIN scalp_shadow_predictions p ON p.id=o.prediction_id
+        WHERE {' AND '.join(clauses)}
+        """,
+        tuple(params),
+    )
+    return int((found or {}).get("count") or 0)
+
+
 def review_model_artifact(model_id: int, *, action: str, reason: str = "") -> dict:
     found = row("SELECT * FROM model_registry WHERE id=?", (int(model_id),))
     if not found:
@@ -392,8 +488,18 @@ def review_model_artifact(model_id: int, *, action: str, reason: str = "") -> di
     if action == "promote-shadow-champion":
         if not found.get("validation_edge"):
             raise ValueError("cannot promote a shadow champion without positive validation-edge evidence")
-        if not Path(found.get("model_path") or "").is_file():
-            raise ValueError("cannot promote a shadow champion when the artifact file is missing")
+        lineage_gate = registry_lineage_gate_report(found)
+        if not lineage_gate["passed"]:
+            raise ValueError("cannot promote a shadow champion until lineage/artifact gates pass: " + ",".join(lineage_gate["missing"]))
+        forward_episodes = 0
+        if found.get("artifact_type") == "scalp_shadow":
+            forward_episodes = shadow_forward_episode_count(found.get("model_path") or "", found.get("created_at") or "")
+            if forward_episodes < MIN_SHADOW_CHAMPION_FORWARD_EPISODES:
+                raise ValueError(
+                    "cannot promote a scalp shadow champion with fewer than "
+                    f"{MIN_SHADOW_CHAMPION_FORWARD_EPISODES} completed forward shadow episodes "
+                    f"for this exact artifact (currently {forward_episodes})"
+                )
     rollback_target = None
     if action == "rollback-shadow-champion":
         if found.get("role") != "champion" or found.get("status") != "shadow_champion":
@@ -406,8 +512,9 @@ def review_model_artifact(model_id: int, *, action: str, reason: str = "") -> di
             raise ValueError("previous shadow champion registry row is missing")
         if not rollback_target.get("validation_edge"):
             raise ValueError("previous shadow champion no longer has positive validation-edge evidence")
-        if not Path(rollback_target.get("model_path") or "").is_file():
-            raise ValueError("previous shadow champion artifact file is missing")
+        rollback_lineage_gate = registry_lineage_gate_report(rollback_target)
+        if not rollback_lineage_gate["passed"]:
+            raise ValueError("previous shadow champion lineage/artifact gates do not pass: " + ",".join(rollback_lineage_gate["missing"]))
     with closing(connect()) as conn:
         with conn:
             if action == "promote-shadow-champion":

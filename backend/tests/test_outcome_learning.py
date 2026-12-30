@@ -25,6 +25,8 @@ from backend.app.services.model_governance import (
 )
 from backend.app.services.outcome_learning import (
     build_outcome_learning_report,
+    circular_block_bootstrap_mean_interval,
+    overlap_aware_shadow_analysis,
     maintain_outcome_learning_snapshots,
     snapshot_outcome_learning_evidence,
 )
@@ -185,6 +187,77 @@ class DatasetManifestTests(unittest.TestCase):
         self.assertNotEqual(first["fingerprint"], changed_feature["fingerprint"])
 
 
+def corrected_scalp_dataset_manifest():
+    frame = pd.DataFrame({
+        "timestamp": pd.date_range("2024-01-01T00:00:00Z", periods=30, freq="5min", tz="UTC"),
+        "open": [100.0] * 30,
+        "high": [100.5] * 30,
+        "low": [99.5] * 30,
+        "close": [100.0] * 30,
+        "feature": [1.0] * 30,
+    })
+    return build_dataset_manifest(
+        kind="scalp-triple-barrier",
+        frame=frame,
+        feature_columns=["feature"],
+        symbol="XAUUSD",
+        timeframe="M5",
+        source="mt5",
+        horizon_bars=4,
+        label_definition="test corrected scalp label",
+        label_version="scalp-triple-barrier-dynamic-atr-next-open-v2",
+        validation_method="test validation",
+        purge_bars=4,
+    )
+
+
+def insert_forward_shadow_episodes(model_path: str, count: int = 5) -> None:
+    for index in range(count):
+        prediction_id = db.execute(
+            """
+            INSERT INTO scalp_shadow_predictions(
+                model_path,symbol,timeframe,source,bar_timestamp,probability_long,probability_short,
+                raw_signal,shadow_bias,validation_edge,execution_mode,payload
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                model_path, "XAUUSD", "M5", "mt5", f"2024-01-02T00:{index:02d}:00Z",
+                0.7, 0.2, "long", "long", 1, "shadow_only", "{}",
+            ),
+        )
+        db.execute(
+            """
+            INSERT INTO scalp_shadow_outcomes(
+                prediction_id,model_path,symbol,timeframe,source,bar_timestamp,side,outcome_role,label_version,
+                hit,bars_held,gross_r,net_r,payload
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            (
+                prediction_id, model_path, "XAUUSD", "M5", "mt5", f"2024-01-02T00:{index:02d}:00Z",
+                "long", "selected", "scalp-triple-barrier-dynamic-atr-next-open-v2", "target", 2, 0.2, 0.15, "{}",
+            ),
+        )
+
+
+def register_promotable_scalp_artifact(artifact_path: Path, *, validation_edge: bool = True) -> int:
+    manifest = corrected_scalp_dataset_manifest()
+    fingerprint = register_training_dataset(manifest)
+    registry_id = register_model_artifact(
+        artifact_type="scalp_shadow",
+        model_path=str(artifact_path),
+        symbol="XAUUSD",
+        timeframe="M5",
+        source="mt5",
+        validation_edge=validation_edge,
+        validation_summary={"expectancy_r": 0.1},
+        dataset_fingerprint_value=fingerprint,
+        manifest={"dataset_manifest": manifest},
+    )
+    if validation_edge:
+        insert_forward_shadow_episodes(str(artifact_path))
+    return registry_id
+
+
 class CalibrationTests(unittest.TestCase):
     def test_probability_calibration_reports_bins_and_scores(self):
         y_true = np.array([0, 0, 1, 1])
@@ -196,6 +269,32 @@ class CalibrationTests(unittest.TestCase):
         self.assertIn("calibration_error", report)
 
 
+class OverlapAwareEvidenceTests(unittest.TestCase):
+    def test_non_overlapping_episode_metrics_and_dependence_summary(self):
+        rows = [
+            {"prediction_id": 1, "bar_timestamp": "2024-01-01T00:00:00Z", "timeframe": "M5", "outcome_bars_held": 4, "outcome_net_r": 0.5},
+            {"prediction_id": 2, "bar_timestamp": "2024-01-01T00:05:00Z", "timeframe": "M5", "outcome_bars_held": 4, "outcome_net_r": -0.2},
+            {"prediction_id": 3, "bar_timestamp": "2024-01-01T00:20:00Z", "timeframe": "M5", "outcome_bars_held": 4, "outcome_net_r": 0.3},
+        ]
+        report = overlap_aware_shadow_analysis(rows)
+        self.assertTrue(report["available"])
+        self.assertEqual(report["non_overlapping_episodes"], 2)
+        self.assertEqual(report["overlapping_episodes_excluded"], 1)
+        self.assertEqual(report["max_concurrent_episodes"], 2)
+        self.assertEqual(report["non_overlapping_metrics"]["count"], 2)
+        self.assertIn("overlapping forward labels", report["note"])
+
+    def test_block_bootstrap_interval_is_deterministic_and_dependence_aware(self):
+        values = [(-1.0 if index % 5 == 0 else 0.4) for index in range(30)]
+        first = circular_block_bootstrap_mean_interval(values, block_length=5, resamples=300)
+        second = circular_block_bootstrap_mean_interval(values, block_length=5, resamples=300)
+        self.assertTrue(first["available"])
+        self.assertEqual(first, second)
+        self.assertEqual(first["block_length"], 5)
+        self.assertLessEqual(first["low_95"], first["mean"])
+        self.assertGreaterEqual(first["high_95"], first["mean"])
+
+
 class ModelGovernanceTests(TempDatabaseCase):
     def test_shadow_champion_review_and_rejection_are_explicit(self):
         run_id = db.execute(
@@ -203,17 +302,7 @@ class ModelGovernanceTests(TempDatabaseCase):
         )
         artifact_path = Path(self.tempdir.name) / "review-model.joblib"
         artifact_path.write_bytes(b"artifact")
-        registry_id = register_model_artifact(
-            training_run_id=run_id,
-            job_id="job",
-            artifact_type="scalp_shadow",
-            model_path=str(artifact_path),
-            symbol="XAUUSD",
-            timeframe="M5",
-            source="mt5",
-            validation_edge=True,
-            validation_summary={"expectancy_r": 0.1},
-        )
+        registry_id = register_promotable_scalp_artifact(artifact_path)
         promoted = review_model_artifact(registry_id, action="promote-shadow-champion", reason="test")
         self.assertEqual(promoted["status"], "shadow_champion")
         self.assertEqual(promoted["role"], "champion")
@@ -235,6 +324,37 @@ class ModelGovernanceTests(TempDatabaseCase):
         with self.assertRaisesRegex(ValueError, "validation-edge"):
             review_model_artifact(unproven_id, action="promote-shadow-champion", reason="unproven")
 
+
+    def test_promotion_requires_corrected_lineage_and_forward_episode_evidence(self):
+        artifact_path = Path(self.tempdir.name) / "lineage-gated.joblib"
+        artifact_path.write_bytes(b"artifact")
+        missing_lineage_id = register_model_artifact(
+            artifact_type="scalp_shadow",
+            model_path=str(artifact_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+        )
+        with self.assertRaisesRegex(ValueError, "corrected_label_version"):
+            review_model_artifact(missing_lineage_id, action="promote-shadow-champion", reason="missing lineage")
+
+        manifest = corrected_scalp_dataset_manifest()
+        fingerprint = register_training_dataset(manifest)
+        no_forward_path = Path(self.tempdir.name) / "no-forward.joblib"
+        no_forward_path.write_bytes(b"artifact")
+        no_forward_id = register_model_artifact(
+            artifact_type="scalp_shadow",
+            model_path=str(no_forward_path),
+            symbol="XAUUSD",
+            timeframe="M5",
+            source="mt5",
+            validation_edge=True,
+            dataset_fingerprint_value=fingerprint,
+            manifest={"dataset_manifest": manifest},
+        )
+        with self.assertRaisesRegex(ValueError, "forward shadow episodes"):
+            review_model_artifact(no_forward_id, action="promote-shadow-champion", reason="no forward evidence")
 
     def test_backfill_preserves_registered_dataset_lineage_and_summary_counts(self):
         run_id = db.execute(
@@ -289,14 +409,7 @@ class ModelGovernanceTests(TempDatabaseCase):
     def test_shadow_champion_is_preferred_and_invalid_champion_fails_closed(self):
         artifact_path = Path(self.tempdir.name) / "champion.joblib"
         joblib.dump({"models": {}, "metadata": {"artifact_type": "scalp_shadow"}}, artifact_path)
-        registry_id = register_model_artifact(
-            artifact_type="scalp_shadow",
-            model_path=str(artifact_path),
-            symbol="XAUUSD",
-            timeframe="M5",
-            source="mt5",
-            validation_edge=True,
-        )
+        registry_id = register_promotable_scalp_artifact(artifact_path)
         review_model_artifact(registry_id, action="promote-shadow-champion", reason="validated in test")
         self.assertEqual(latest_scalp_model_path("XAUUSD", "M5", "mt5"), str(artifact_path))
 

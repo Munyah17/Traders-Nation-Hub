@@ -15,12 +15,27 @@ from pathlib import Path
 import pandas as pd
 
 from ..config import PROJECT_ROOT
-from .market_data import upsert_market_bars
+from .market_data import normalize_symbol_for_storage, upsert_market_bars_detailed
 from .trade_analytics import trades_file_path
 
 EXPORT_PREFIX = "MoneyMore_bars"
 EXPORT_SOURCE = "mt5"
 CHUNK_ROWS = 50_000
+
+
+def integer_or_zero(value) -> int:
+    try:
+        if value is None or pd.isna(value):
+            return 0
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def text_or_empty(value) -> str:
+    if value is None or pd.isna(value):
+        return ""
+    return str(value)
 
 
 def files_root() -> Path:
@@ -46,6 +61,8 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
     rows_seen = 0
     rows_written = 0
     inserted = 0
+    context_conflicts = 0
+    conflict_examples = []
     first_timestamp = ""
     last_timestamp = ""
     required = {"symbol", "timeframe", "time_server", "open", "high", "low", "close", "volume", "tick_volume", "spread", "server_gmt_offset_seconds"}
@@ -83,7 +100,7 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
             records = [
                 {
                     "source": EXPORT_SOURCE,
-                    "symbol": str(item.symbol).upper(),
+                    "symbol": normalize_symbol_for_storage(item.symbol),
                     "source_symbol": str(item.symbol),
                     "timeframe": str(item.timeframe).upper(),
                     "timestamp": item.timestamp,
@@ -101,11 +118,21 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
                         else "observed-points-unpriced" if pd.notna(item.spread)
                         else "unavailable"
                     ),
+                    "broker_server": text_or_empty(getattr(item, "broker_server", "")),
+                    "broker_company": text_or_empty(getattr(item, "broker_company", "")),
+                    "account_login": integer_or_zero(getattr(item, "account_login", 0)),
+                    "server_timezone_model": text_or_empty(getattr(item, "server_timezone_model", "")),
+                    "import_batch": path.name,
                 }
                 for item in frame.itertuples(index=False)
             ]
             rows_written += len(records)
-            inserted += upsert_market_bars(records)
+            upsert_detail = upsert_market_bars_detailed(records)
+            inserted += int(upsert_detail["written"])
+            if upsert_detail.get("rows_rejected"):
+                context_conflicts += int(upsert_detail["rows_rejected"])
+                if len(conflict_examples) < 5:
+                    conflict_examples.extend(upsert_detail.get("conflict_examples") or [])
             if records:
                 timestamps = [item["timestamp"] for item in records]
                 first_timestamp = min([first_timestamp, *timestamps]) if first_timestamp else min(timestamps)
@@ -118,6 +145,8 @@ def parse_export_file(path: Path, chunk_rows: int = CHUNK_ROWS) -> dict:
         "rows_seen": int(rows_seen),
         "rows_parsed": int(rows_written),
         "inserted": int(inserted),
+        "rows_rejected_context": int(context_conflicts),
+        "context_conflicts": conflict_examples[:5],
         "first_timestamp": first_timestamp,
         "last_timestamp": last_timestamp,
     }

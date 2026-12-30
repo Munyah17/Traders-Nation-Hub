@@ -33,7 +33,10 @@ void Manifest(const string file, const string symbol, const string timeframe, co
    kv += ";last_bar=" + last_bar;
    kv += ";server_time=" + TimeToString(TimeTradeServer(), TIME_DATE | TIME_SECONDS);
    kv += ";server_gmt_offset_seconds=" + IntegerToString((long)TimeGMTOffset());
-   kv += ";server_tz_model=" + IntegerToString((int)InpServerTz);
+   kv += ";server_tz_model=" + ServerTzName();
+   kv += ";broker_server=" + CsvText(AccountInfoString(ACCOUNT_SERVER));
+   kv += ";broker_company=" + CsvText(AccountInfoString(ACCOUNT_COMPANY));
+   kv += ";account_login=" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
    kv += ";error=" + error;
    FileWriteString(g_manifest, "EXPORT|" + kv + "\r\n");
    FileFlush(g_manifest);
@@ -51,6 +54,29 @@ string SafeName(const string value)
          result += "_";
      }
    return result;
+  }
+
+string CsvText(const string value)
+  {
+   string result = value;
+   StringReplace(result, ",", " ");
+   StringReplace(result, "\r", " ");
+   StringReplace(result, "\n", " ");
+   StringReplace(result, ";", " ");
+   return result;
+  }
+
+string ServerTzName()
+  {
+   if(InpServerTz == SK_TZ_GMT2_US_DST)
+      return "us-dst";
+   if(InpServerTz == SK_TZ_GMT2_EU_DST)
+      return "eu-dst";
+   if(InpServerTz == SK_TZ_FIXED)
+      return "fixed";
+   if(InpServerTz == SK_TZ_AUTO_LIVE)
+      return "auto-live";
+   return "unknown";
   }
 
 ENUM_TIMEFRAMES TimeframeFromName(const string name, bool &ok)
@@ -110,11 +136,15 @@ void ExportSeries(const string symbol, const string timeframe_name)
       Manifest(filename, symbol, timeframe_name, 0, "", "", "file_open_" + IntegerToString(GetLastError()));
       return;
      }
-   FileWriteString(handle, "symbol,timeframe,time_server,time_utc_estimate,open,high,low,close,volume,tick_volume,spread,point,digits,server_gmt_offset_seconds\n");
+   FileWriteString(handle, "symbol,timeframe,time_server,time_utc_estimate,open,high,low,close,volume,tick_volume,spread,point,digits,server_gmt_offset_seconds,broker_server,broker_company,account_login,server_timezone_model\n");
    datetime current_open = iTime(symbol, tf, 0);
    datetime oldest_allowed = TimeTradeServer() - (datetime)MathMax(1, InpBarYears) * 365 * 86400;
    int digits = (int)SymbolInfoInteger(symbol, SYMBOL_DIGITS);
    double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   string broker_server = CsvText(AccountInfoString(ACCOUNT_SERVER));
+   string broker_company = CsvText(AccountInfoString(ACCOUNT_COMPANY));
+   long account_login = AccountInfoInteger(ACCOUNT_LOGIN);
+   string server_tz_name = ServerTzName();
    int written = 0;
    string first_bar = "";
    string last_bar = "";
@@ -136,7 +166,11 @@ void ExportSeries(const string symbol, const string timeframe_name)
                       + IntegerToString(rates[i].spread) + ","
                       + DoubleToString(point, 10) + ","
                       + IntegerToString(digits) + ","
-                      + IntegerToString(offset) + "\n");
+                      + IntegerToString(offset) + ","
+                      + broker_server + ","
+                      + broker_company + ","
+                      + IntegerToString(account_login) + ","
+                      + server_tz_name + "\n");
       if(first_bar == "" || stamp < first_bar)
          first_bar = stamp;
       if(last_bar == "" || stamp > last_bar)

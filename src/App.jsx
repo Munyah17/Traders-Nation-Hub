@@ -1049,6 +1049,7 @@ function App() {
   const [trainingRuns, setTrainingRuns] = useState([])
   const [trainingRegistry, setTrainingRegistry] = useState(null)
   const [outcomeLearning, setOutcomeLearning] = useState(null)
+  const [spreadQuality, setSpreadQuality] = useState(null)
   const [registryReview, setRegistryReview] = useState(null)
   const [registryReviewReason, setRegistryReviewReason] = useState('')
   const [trainingPrediction, setTrainingPrediction] = useState(null)
@@ -1127,7 +1128,7 @@ function App() {
       return
     }
     setError('')
-    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextOutcomeLearning, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
+    const [nextAccounts, nextBots, nextHorizons, nextDecisions, nextEvents, nextRisk, nextMt5, nextEa, nextRevenue, nextBacktestJobs, nextTesterReports, nextTrainingStatus, nextTrainingJobs, nextTrainingRuns, nextTrainingRegistry, nextOutcomeLearning, nextSpreadQuality, nextVolatileEvents, nextEventApprovals, nextAiStatus, nextAiProviders, nextAiScorecard, nextTradesLive, nextEventOutcomes, nextBrokerAudit, nextExecutionQuality, nextTradeLearning, nextScalpShadow, nextPortfolioRisk, nextChatStatus, nextAutonomy] = await Promise.all([
       safe(api.get('/api/accounts'), []),
       safe(api.get('/api/bots'), []),
       safe(api.get('/api/bots/horizons'), { presets: [] }),
@@ -1144,6 +1145,7 @@ function App() {
       safe(api.get('/api/training/runs'), []),
       safe(api.get('/api/training/registry'), null),
       safe(api.get('/api/training/outcome-learning'), null),
+      safe(api.get('/api/training/spread-quality'), null),
       safe(api.get('/api/event-trading/opportunities'), { events: [] }),
       safe(api.get('/api/event-trading/approvals'), []),
       safe(api.get('/api/ai/status'), null),
@@ -1176,6 +1178,7 @@ function App() {
     setTrainingRuns(nextTrainingRuns || [])
     setTrainingRegistry(nextTrainingRegistry)
     setOutcomeLearning(nextOutcomeLearning)
+    setSpreadQuality(nextSpreadQuality)
     const loadedVolatileEvents = nextVolatileEvents?.events || []
     setVolatileEvents(loadedVolatileEvents)
     setEventApprovals(nextEventApprovals || [])
@@ -1959,10 +1962,17 @@ function App() {
   const outcomeBaselineGates = Array.isArray(outcomeReadiness.baseline_gates) ? outcomeReadiness.baseline_gates : []
   const outcomeShadowMetrics = outcomeLearning?.shadow?.metrics || {}
   const outcomeShadowInterval = outcomeShadowMetrics.expectancy_interval_95 || {}
+  const outcomeOverlap = outcomeLearning?.shadow?.overlap_analysis || {}
   const outcomeRealizedMetrics = outcomeLearning?.realized?.metrics || {}
   const outcomeRealizedInterval = outcomeRealizedMetrics.expectancy_interval_95 || {}
   const outcomeSnapshot = outcomeLearning?.snapshot || {}
   const outcomeActions = Array.isArray(outcomeLearning?.recommended_actions) ? outcomeLearning.recommended_actions : []
+  const spreadTotals = spreadQuality?.totals || {}
+  const spreadSeries = Array.isArray(spreadQuality?.series) ? spreadQuality.series : []
+  const primarySpreadSeries = spreadSeries
+    .filter((item) => item.source === 'mt5')
+    .sort((a, b) => (b.rows_total || 0) - (a.rows_total || 0))[0] || null
+  const spreadCoveragePct = numericValue(spreadTotals.observed_coverage) !== null ? numericValue(spreadTotals.observed_coverage) * 100 : null
   const trainingBalancedAccuracy = numericValue(latestTrainingAggregate.balanced_accuracy_mean)
   const trainingRocAuc = numericValue(latestTrainingAggregate.roc_auc_mean)
   const trainingSelectiveHitRate = numericValue(latestTrainingAggregate.selective_hit_rate_mean)
@@ -2972,6 +2982,7 @@ function App() {
                     <Card title="Shadow Expectancy" value={outcomeShadowMetrics.expectancy !== null && outcomeShadowMetrics.expectancy !== undefined ? `${formatNumber(outcomeShadowMetrics.expectancy, 3)} R` : '—'} detail={outcomeShadowInterval.available ? `95% interval ${formatNumber(outcomeShadowInterval.low_95, 3)}R to ${formatNumber(outcomeShadowInterval.high_95, 3)}R` : 'uncertainty interval unavailable'} tone={signedTone(outcomeShadowMetrics.expectancy)} />
                     <Card title="Shadow Tail Risk" value={outcomeShadowMetrics.tail_loss_p05 !== null && outcomeShadowMetrics.tail_loss_p05 !== undefined ? `${formatNumber(outcomeShadowMetrics.tail_loss_p05, 2)} R` : '—'} detail={`max drawdown ${formatNumber(outcomeShadowMetrics.max_drawdown, 2)}R · streak ${outcomeShadowMetrics.max_losing_streak || 0}`} tone={signedTone(outcomeShadowMetrics.tail_loss_p05)} />
                     <Card title="Calibration Error" value={outcomeLearning.shadow?.calibration?.calibration_error !== null && outcomeLearning.shadow?.calibration?.calibration_error !== undefined ? formatPercent((outcomeLearning.shadow.calibration.calibration_error || 0) * 100) : '—'} detail={`Brier ${formatNumber(outcomeLearning.shadow?.calibration?.brier_score, 4)}`} tone="neutral" />
+                    <Card title="Spread Evidence" value={spreadCoveragePct !== null ? formatPercent(spreadCoveragePct) : '—'} detail={primarySpreadSeries ? `${primarySpreadSeries.symbol} ${primarySpreadSeries.timeframe}: p75 ${formatNumber(primarySpreadSeries.recommended_fallback_spread_price, 5)} · stress ${formatNumber(primarySpreadSeries.stress_spread_price, 5)}` : 'no broker spread series yet'} tone={spreadCoveragePct !== null && spreadCoveragePct >= 80 ? 'good' : 'warn'} />
                     <Card title="Realized Expectancy" value={formatSignedAccountMoney(outcomeRealizedMetrics.expectancy)} detail={outcomeRealizedInterval.available ? `95% interval ${formatSignedAccountMoney(outcomeRealizedInterval.low_95)} to ${formatSignedAccountMoney(outcomeRealizedInterval.high_95)}` : 'uncertainty interval unavailable'} tone={signedTone(outcomeRealizedMetrics.expectancy)} />
                   </div>
 
@@ -2979,6 +2990,8 @@ function App() {
                     <span>AI-context outcomes <strong>{formatNumber(outcomeComposition.ai_context_outcomes_included, 0)}</strong></span>
                     <span>Counterfactual side labels <strong>{formatNumber(outcomeLearning.shadow?.counterfactual_rows_included, 0)}</strong></span>
                     <span>Labeled abstentions <strong>{formatNumber(outcomeLearning.shadow?.abstention_episodes_labeled, 0)}</strong></span>
+                    <span>Non-overlapping shadow episodes <strong>{formatNumber(outcomeOverlap.non_overlapping_episodes, 0)}</strong></span>
+                    <span>Max concurrent episodes <strong>{formatNumber(outcomeOverlap.max_concurrent_episodes, 0)}</strong></span>
                     <span>Completed evidence <strong>{formatNumber(outcomeComposition.completed_total, 0)}</strong></span>
                     <span>Baseline challenger <strong>{outcomeReadiness.baseline_challenger_ready ? 'manual training data ready' : `waiting · ${outcomeBaselineGates.filter((gate) => gate.passed).length}/${outcomeBaselineGates.length} gates`}</strong></span>
                     <span>Snapshot <strong translate="no">{outcomeSnapshot.latest_fingerprint ? `${outcomeSnapshot.latest_fingerprint.slice(0, 8)}…` : 'none'}</strong></span>
@@ -3005,6 +3018,7 @@ function App() {
                   </ul>
                   <p className="muted-text">{outcomeLearning.knowledge_boundary}</p>
                   {outcomeLearning.shadow?.dependence_note ? <p className="muted-text">{outcomeLearning.shadow.dependence_note}</p> : null}
+                  {spreadQuality?.limitations?.[0] ? <p className="muted-text">{spreadQuality.limitations[0]}</p> : null}
                   <p className="muted-text">Small-sample intervals are uncertainty warnings, not proof of edge. Challenger training remains manual batch work, and production activation is outside this workflow.</p>
                 </>
               ) : (

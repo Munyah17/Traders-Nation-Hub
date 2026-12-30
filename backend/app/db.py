@@ -136,6 +136,11 @@ CREATE TABLE IF NOT EXISTS market_bars (
     spread_price REAL,
     point_size REAL,
     spread_provenance TEXT NOT NULL DEFAULT 'unavailable',
+    broker_server TEXT NOT NULL DEFAULT '',
+    broker_company TEXT NOT NULL DEFAULT '',
+    account_login INTEGER NOT NULL DEFAULT 0,
+    server_timezone_model TEXT NOT NULL DEFAULT '',
+    import_batch TEXT NOT NULL DEFAULT '',
     ingested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(source,symbol,timeframe,timestamp)
 );
@@ -634,6 +639,8 @@ def init_db() -> None:
             conn.execute("ALTER TABLE bots ADD COLUMN volatile_event_max_positions INTEGER NOT NULL DEFAULT 1")
         if "float_shield_percent" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN float_shield_percent REAL NOT NULL DEFAULT 1.5")
+        if "autonomy_level" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN autonomy_level TEXT NOT NULL DEFAULT 'guarded-autonomous'")
         if "micro_scalp_ack" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN micro_scalp_ack INTEGER NOT NULL DEFAULT 0")
         audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(broker_audit_runs)")}
@@ -647,6 +654,11 @@ def init_db() -> None:
             ("spread_price", "ALTER TABLE market_bars ADD COLUMN spread_price REAL"),
             ("point_size", "ALTER TABLE market_bars ADD COLUMN point_size REAL"),
             ("spread_provenance", "ALTER TABLE market_bars ADD COLUMN spread_provenance TEXT NOT NULL DEFAULT 'unavailable'"),
+            ("broker_server", "ALTER TABLE market_bars ADD COLUMN broker_server TEXT NOT NULL DEFAULT ''"),
+            ("broker_company", "ALTER TABLE market_bars ADD COLUMN broker_company TEXT NOT NULL DEFAULT ''"),
+            ("account_login", "ALTER TABLE market_bars ADD COLUMN account_login INTEGER NOT NULL DEFAULT 0"),
+            ("server_timezone_model", "ALTER TABLE market_bars ADD COLUMN server_timezone_model TEXT NOT NULL DEFAULT ''"),
+            ("import_batch", "ALTER TABLE market_bars ADD COLUMN import_batch TEXT NOT NULL DEFAULT ''"),
         ]
         for column, statement in market_migrations:
             if column not in market_columns:

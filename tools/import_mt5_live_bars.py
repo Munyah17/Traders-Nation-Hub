@@ -45,6 +45,11 @@ TIMEFRAMES = {
 }
 
 
+def normalize_symbol_for_storage(value: str) -> str:
+    raw = str(value or "").strip()
+    return raw.upper() if raw.isalnum() else raw
+
+
 def infer_server_offset(symbol: str) -> int:
     tick = mt5.symbol_info_tick(symbol)
     if tick is None or int(tick.time) <= 0:
@@ -67,6 +72,11 @@ def ensure_market_bar_spread_columns(conn: sqlite3.Connection) -> None:
         ("spread_price", "ALTER TABLE market_bars ADD COLUMN spread_price REAL"),
         ("point_size", "ALTER TABLE market_bars ADD COLUMN point_size REAL"),
         ("spread_provenance", "ALTER TABLE market_bars ADD COLUMN spread_provenance TEXT NOT NULL DEFAULT 'unavailable'"),
+        ("broker_server", "ALTER TABLE market_bars ADD COLUMN broker_server TEXT NOT NULL DEFAULT ''"),
+        ("broker_company", "ALTER TABLE market_bars ADD COLUMN broker_company TEXT NOT NULL DEFAULT ''"),
+        ("account_login", "ALTER TABLE market_bars ADD COLUMN account_login INTEGER NOT NULL DEFAULT 0"),
+        ("server_timezone_model", "ALTER TABLE market_bars ADD COLUMN server_timezone_model TEXT NOT NULL DEFAULT ''"),
+        ("import_batch", "ALTER TABLE market_bars ADD COLUMN import_batch TEXT NOT NULL DEFAULT ''"),
     ]
     for column, statement in migrations:
         if column not in columns:
@@ -107,6 +117,9 @@ def import_series(
     chunk_days: int = 60,
     server_tz: str = "eu-dst",
     fixed_gmt_offset: int = 2,
+    broker_server: str = "",
+    broker_company: str = "",
+    account_login: int = 0,
 ) -> dict:
     mt5_timeframe, minutes = TIMEFRAMES[timeframe]
     if not mt5.symbol_select(symbol, True):
@@ -132,7 +145,7 @@ def import_series(
         records.append(
             (
                 "mt5",
-                symbol.upper(),
+                normalize_symbol_for_storage(symbol),
                 symbol,
                 timeframe,
                 server_epoch_to_utc_iso(server_ts, model=server_tz, fixed_hours=fixed_gmt_offset),
@@ -146,18 +159,43 @@ def import_series(
                 spread_price,
                 point_size,
                 "observed" if spread_price is not None else "observed-points-unpriced" if spread_points is not None else "unavailable",
+                broker_server,
+                broker_company,
+                int(account_login or 0),
+                server_tz,
+                "direct-terminal",
             )
         )
     if len(records) < 100:
         raise RuntimeError(f"only {len(records)} closed {symbol} {timeframe} bars returned")
+
+    existing_contexts = {
+        tuple(item)
+        for item in conn.execute(
+            """
+            SELECT DISTINCT broker_server,broker_company,account_login,server_timezone_model
+            FROM market_bars
+            WHERE source='mt5' AND symbol=? AND timeframe=?
+              AND (broker_server!='' OR broker_company!='' OR account_login!=0 OR server_timezone_model!='')
+            """,
+            (symbol, timeframe),
+        ).fetchall()
+    }
+    incoming_context = (broker_server or "", broker_company or "", int(account_login or 0), server_tz or "")
+    if existing_contexts and incoming_context not in existing_contexts:
+        raise RuntimeError(
+            f"context conflict for {symbol} {timeframe}: active account {incoming_context} does not match stored broker/server context {sorted(existing_contexts)[:2]}; "
+            "use a separate database/source or audit and re-import the legacy series"
+        )
 
     before = conn.total_changes
     conn.executemany(
         """
         INSERT INTO market_bars(
             source,symbol,source_symbol,timeframe,timestamp,open,high,low,close,volume,tick_volume,
-            spread_points,spread_price,point_size,spread_provenance
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            spread_points,spread_price,point_size,spread_provenance,
+            broker_server,broker_company,account_login,server_timezone_model,import_batch
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(source,symbol,timeframe,timestamp) DO UPDATE SET
             spread_points=COALESCE(excluded.spread_points,market_bars.spread_points),
             spread_price=COALESCE(excluded.spread_price,market_bars.spread_price),
@@ -165,7 +203,12 @@ def import_series(
             spread_provenance=CASE
                 WHEN excluded.spread_points IS NOT NULL OR excluded.spread_price IS NOT NULL THEN excluded.spread_provenance
                 ELSE market_bars.spread_provenance
-            END
+            END,
+            broker_server=COALESCE(NULLIF(excluded.broker_server,''),market_bars.broker_server),
+            broker_company=COALESCE(NULLIF(excluded.broker_company,''),market_bars.broker_company),
+            account_login=COALESCE(NULLIF(excluded.account_login,0),market_bars.account_login),
+            server_timezone_model=COALESCE(NULLIF(excluded.server_timezone_model,''),market_bars.server_timezone_model),
+            import_batch=COALESCE(NULLIF(excluded.import_batch,''),market_bars.import_batch)
         """,
         records,
     )
@@ -239,7 +282,13 @@ def main() -> int:
             results = []
             for symbol in symbols:
                 for timeframe in timeframes:
-                    results.append(import_series(conn, symbol, timeframe, args.bars, offset, start_date, end_date, args.chunk_days, server_tz, fixed_gmt_offset))
+                    results.append(import_series(
+                        conn, symbol, timeframe, args.bars, offset, start_date, end_date, args.chunk_days,
+                        server_tz, fixed_gmt_offset,
+                        broker_server=str(getattr(account, "server", "") or ""),
+                        broker_company=str(getattr(account, "company", "") or ""),
+                        account_login=int(getattr(account, "login", 0) or 0),
+                    ))
             conn.commit()
         finally:
             conn.close()

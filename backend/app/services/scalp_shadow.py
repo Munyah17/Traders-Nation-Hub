@@ -15,6 +15,7 @@ import pandas as pd
 
 from ..config import PROJECT_ROOT
 from ..db import execute, row, rows
+from .market_data import normalize_symbol_for_storage
 from .model_governance import registry_state_for_model_path, shadow_champion_model_path
 from .scalp_training import (
     CALIBRATION_METHOD_V2,
@@ -52,7 +53,7 @@ def latest_scalp_model_path(symbol: str | None = None, timeframe: str | None = N
     params: list[str] = []
     if symbol:
         clauses.append("symbol=?")
-        params.append(symbol.upper())
+        params.append(normalize_symbol_for_storage(symbol))
     if timeframe:
         clauses.append("timeframe=?")
         params.append(timeframe.upper())
@@ -101,7 +102,7 @@ def compute_scalp_shadow(
     selected_path = model_path or latest_scalp_model_path(symbol, timeframe, source)
     artifact = load_scalp_artifact(selected_path)
     metadata = dict(artifact["metadata"])
-    selected_symbol = (symbol or metadata.get("symbol") or "XAUUSD").upper()
+    selected_symbol = normalize_symbol_for_storage(symbol or metadata.get("symbol") or "XAUUSD")
     selected_timeframe = (timeframe or metadata.get("timeframe") or "M15").upper()
     selected_source = source or metadata.get("source") or "mt5"
     frame, _ = build_feature_frame(
@@ -251,7 +252,7 @@ def maintain_scalp_shadow() -> dict:
         return {"ok": False, "error": str(exc)[:300], "recorded": False}
     artifact = load_scalp_artifact(model_path)
     metadata = artifact.get("metadata") or {}
-    symbol = (metadata.get("symbol") or "XAUUSD").upper()
+    symbol = normalize_symbol_for_storage(metadata.get("symbol") or "XAUUSD")
     timeframe = (metadata.get("timeframe") or "M15").upper()
     source = metadata.get("source") or "mt5"
     import_result = None

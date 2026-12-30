@@ -86,6 +86,7 @@ input int               InpTimerSeconds        = 5;              // Control/eval
 input int               InpStatusSeconds       = 15;             // Minimum seconds between status writes
 input string            InpTradesFile          = "MoneyMore_trades.json";  // Trades report file in MQL5\Files
 input bool              InpWriteExecutionTelemetry = true;         // Write execution telemetry CSV
+input bool              InpWriteTesterExecutionTelemetry = false;   // Also write execution telemetry in Strategy Tester agents
 input string            InpExecutionFile       = "MoneyMore_execution.csv"; // Execution telemetry file in MQL5\Files
 input int               InpTradesHistoryDays   = 90;             // Days of deal history to report
 input int               InpMaxDealsReported    = 300;            // Maximum deals in trades report
@@ -976,6 +977,16 @@ string CsvCell(const string value)
   }
 
 //+------------------------------------------------------------------+
+bool ExecutionTelemetryEnabled()
+  {
+   if(!InpWriteExecutionTelemetry)
+      return false;
+   if((bool)MQLInfoInteger(MQL_TESTER) && !InpWriteTesterExecutionTelemetry)
+      return false;
+   return true;
+  }
+
+//+------------------------------------------------------------------+
 void AppendExecutionRow(const string row_type, const string event, const string symbol,
                         const string order, const string deal, const string position_id,
                         const string order_type, const string volume, const string intended_price,
@@ -983,7 +994,7 @@ void AppendExecutionRow(const string row_type, const string event, const string 
                         const string stop, const string tp, const string retcode,
                         const string retcode_description, const string comment, const string extra)
   {
-   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+   if(!ExecutionTelemetryEnabled())
       return;
    int handle = FileOpen(InpExecutionFile, FILE_READ | FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
    if(handle == INVALID_HANDLE)
@@ -1033,7 +1044,7 @@ void WriteExecutionAttempt(const int index, const ENUM_ORDER_TYPE type, const do
                            const bool opened, const string setup_reason, const string order_comment,
                            const MMControl &control)
   {
-   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+   if(!ExecutionTelemetryEnabled())
       return;
    string symbol = g_symbols[index];
    double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
@@ -1078,7 +1089,7 @@ void WriteExecutionAttempt(const int index, const ENUM_ORDER_TYPE type, const do
 //+------------------------------------------------------------------+
 void WriteExitIntents(const int index, const string reason, const MMControl &control)
   {
-   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+   if(!ExecutionTelemetryEnabled())
       return;
    string symbol = g_symbols[index];
    double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
@@ -1114,6 +1125,46 @@ void WriteExitIntents(const int index, const string reason, const MMControl &con
                          PositionGetString(POSITION_COMMENT),
                          extra);
      }
+  }
+
+//+------------------------------------------------------------------+
+void WriteStopModification(const int index, const ulong ticket, const string reason,
+                           const double previous_stop, const double new_stop,
+                           const double trigger_price, const MMControl &control)
+  {
+   if(!ExecutionTelemetryEnabled())
+      return;
+   if(!PositionSelectByTicket(ticket))
+      return;
+   string symbol = g_symbols[index];
+   double point = SymbolInfoDouble(symbol, SYMBOL_POINT);
+   MqlTick tick;
+   bool have_tick = SymbolInfoTick(symbol, tick);
+   double spread_points = have_tick && point > 0.0 ? (tick.ask - tick.bid) / point : 0.0;
+   bool buy = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
+   uint retcode = g_traders[index].LastRetcode();
+   string extra = "mode=" + EffectiveStrategyMode(control)
+                  + ";event_phase=" + IntegerToString(EventPhase(control))
+                  + ";control_version=" + IntegerToString((long)control.control_version)
+                  + ";timeframe=" + EnumToString(g_active_timeframe)
+                  + ";minutes_to_session_end=" + IntegerToString(SkMinutesToSessionEnd(symbol, TimeCurrent()))
+                  + ";previous_stop=" + DoubleToString(previous_stop, 8)
+                  + ";new_stop=" + DoubleToString(new_stop, 8)
+                  + ";trigger_price=" + DoubleToString(trigger_price, 8);
+   AppendExecutionRow("stop-modification", reason, symbol,
+                      "", "", IntegerToString(PositionGetInteger(POSITION_IDENTIFIER)),
+                      buy ? "buy" : "sell",
+                      DoubleToString(PositionGetDouble(POSITION_VOLUME), 2),
+                      previous_stop > 0.0 ? DoubleToString(previous_stop, 8) : "",
+                      DoubleToString(new_stop, 8),
+                      "",
+                      have_tick ? DoubleToString(spread_points, 2) : "",
+                      DoubleToString(new_stop, 8),
+                      PositionGetDouble(POSITION_TP) > 0.0 ? DoubleToString(PositionGetDouble(POSITION_TP), 8) : "",
+                      retcode > 0 ? IntegerToString((int)retcode) : "",
+                      g_traders[index].LastRetcodeDescription(),
+                      PositionGetString(POSITION_COMMENT),
+                      extra);
   }
 
 //+------------------------------------------------------------------+
@@ -1340,7 +1391,7 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
   }
 
 //+------------------------------------------------------------------+
-void ManageBreakEven(const int index, const MMSnapshot &snapshot)
+void ManageBreakEven(const int index, const MMSnapshot &snapshot, const MMControl &control)
   {
    if(!InpUseBreakEvenLock || InpBreakEvenTriggerAtr <= 0.0 || snapshot.atr <= 0.0)
       return;
@@ -1361,8 +1412,12 @@ void ManageBreakEven(const int index, const MMSnapshot &snapshot)
       if(favorable < snapshot.atr * InpBreakEvenTriggerAtr)
          continue;
       double lock_price = buy ? open + buffer : open - buffer;
+      double previous_stop = PositionGetDouble(POSITION_SL);
       if(g_traders[index].ImproveStop(ticket, lock_price))
+        {
          PrintFormat("[RISK] %s break-even lock improved #%I64u after %.2f ATR favorable move", symbol, ticket, favorable / snapshot.atr);
+         WriteStopModification(index, ticket, "break-even lock", previous_stop, lock_price, current, control);
+        }
      }
   }
 
@@ -1415,7 +1470,7 @@ void ManageTimeExits(const int index, const MMControl &control)
   }
 
 //+------------------------------------------------------------------+
-void ManageTrailing(const int index, const MMSnapshot &snapshot)
+void ManageTrailing(const int index, const MMSnapshot &snapshot, const MMControl &control)
   {
    if(InpTrailTriggerAtr <= 0.0 || InpTrailDistanceAtr <= 0.0)
       return;
@@ -1432,10 +1487,19 @@ void ManageTrailing(const int index, const MMSnapshot &snapshot)
       bool buy = PositionGetInteger(POSITION_TYPE) == POSITION_TYPE_BUY;
       double open = PositionGetDouble(POSITION_PRICE_OPEN);
       double current = PositionGetDouble(POSITION_PRICE_CURRENT);
+      double previous_stop = PositionGetDouble(POSITION_SL);
       if(buy && current >= open + snapshot.atr * InpTrailTriggerAtr)
-         g_traders[index].ImproveStop(ticket, current - snapshot.atr * InpTrailDistanceAtr);
+        {
+         double candidate = current - snapshot.atr * InpTrailDistanceAtr;
+         if(g_traders[index].ImproveStop(ticket, candidate))
+            WriteStopModification(index, ticket, "trailing stop", previous_stop, candidate, current, control);
+        }
       if(!buy && current <= open - snapshot.atr * InpTrailTriggerAtr)
-         g_traders[index].ImproveStop(ticket, current + snapshot.atr * InpTrailDistanceAtr);
+        {
+         double candidate = current + snapshot.atr * InpTrailDistanceAtr;
+         if(g_traders[index].ImproveStop(ticket, candidate))
+            WriteStopModification(index, ticket, "trailing stop", previous_stop, candidate, current, control);
+        }
      }
   }
 
@@ -1518,8 +1582,8 @@ void EvaluateAll(const MMControl &control)
          SetGateStatus(i, "market snapshot unavailable");
          continue;
         }
-      ManageBreakEven(i, snapshot);
-      ManageTrailing(i, snapshot);
+      ManageBreakEven(i, snapshot, control);
+      ManageTrailing(i, snapshot, control);
       if(!control.enabled)
         {
          SetGateStatus(i, "trading disabled by control plane");
@@ -1878,7 +1942,7 @@ void OnTick()
 //+------------------------------------------------------------------+
 void OnTradeTransaction(const MqlTradeTransaction &trans, const MqlTradeRequest &request, const MqlTradeResult &result)
   {
-   if(!InpWriteExecutionTelemetry || MQLInfoInteger(MQL_TESTER))
+   if(!ExecutionTelemetryEnabled())
       return;
    if(!IsOurTransaction(trans))
       return;

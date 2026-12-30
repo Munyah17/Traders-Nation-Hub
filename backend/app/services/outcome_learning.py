@@ -8,15 +8,16 @@ enough evidence has accumulated to justify a manual, batch-trained shadow challe
 
 import json
 import math
+import random
 import statistics
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .. import db
 from ..db import execute, row, rows
 from .model_governance import canonical_json, feature_columns_hash, sha256_text
-from .trade_learning import parse_any_utc
+from .trade_learning import TIMEFRAME_MINUTES, parse_any_utc
 
 EVIDENCE_KIND = "continuous-outcome-evidence"
 EVIDENCE_LABEL_VERSION = "continuous-outcome-evidence-v1"
@@ -90,6 +91,49 @@ def mean_interval(values: list[float], z: float = 1.96) -> dict:
     }
 
 
+def circular_block_bootstrap_mean_interval(
+    values: list[float],
+    *,
+    block_length: int | None = None,
+    resamples: int = 1000,
+    seed: int = 90241001,
+) -> dict:
+    """Deterministic circular block-bootstrap mean interval for dependent outcomes.
+
+    This is not a full solution to overlapping labels, but it is more honest than a
+    normal independent-sample interval because consecutive blocks of time-ordered
+    outcomes are resampled together.
+    """
+    count = len(values)
+    if count < 20:
+        return {"available": False, "reason": "at least 20 completed outcomes are required for block bootstrap"}
+    block = max(2, int(block_length or math.ceil(math.sqrt(count))))
+    block = min(block, count)
+    generator = random.Random(seed)
+    means = []
+    for _ in range(max(200, int(resamples))):
+        sampled = []
+        while len(sampled) < count:
+            start = generator.randrange(count)
+            for offset in range(block):
+                sampled.append(values[(start + offset) % count])
+                if len(sampled) >= count:
+                    break
+        means.append(statistics.fmean(sampled[:count]))
+    means.sort()
+    low_index = int(0.025 * (len(means) - 1))
+    high_index = int(0.975 * (len(means) - 1))
+    return {
+        "available": True,
+        "method": "deterministic circular block bootstrap; preserves local time dependence but does not remove overlapping-label dependence",
+        "block_length": block,
+        "resamples": len(means),
+        "mean": rounded(statistics.fmean(values), 6),
+        "low_95": rounded(means[low_index], 6),
+        "high_95": rounded(means[high_index], 6),
+    }
+
+
 def wilson_interval(successes: int, total: int, z: float = 1.96) -> dict:
     if total <= 0:
         return {"available": False, "reason": "no completed binary outcomes"}
@@ -131,7 +175,7 @@ def losing_streak(values: list[float]) -> int:
     return worst
 
 
-def outcome_metrics(values: list[float], *, unit: str) -> dict:
+def outcome_metrics(values: list[float], *, unit: str, dependence_block_length: int | None = None) -> dict:
     count = len(values)
     wins = [value for value in values if value > 0]
     losses = [value for value in values if value < 0]
@@ -152,6 +196,7 @@ def outcome_metrics(values: list[float], *, unit: str) -> dict:
         "total": rounded(sum(values), 4),
         "expectancy": rounded(statistics.fmean(values), 6) if count else None,
         "expectancy_interval_95": expectancy_interval,
+        "expectancy_block_bootstrap_95": circular_block_bootstrap_mean_interval(values, block_length=dependence_block_length),
         "profit_factor": rounded(gross_profit / abs(gross_loss), 4) if gross_loss else None,
         "payoff_ratio": rounded(average_win / abs(average_loss), 4) if average_win is not None and average_loss not in (None, 0) else None,
         "max_drawdown": rounded(max_drawdown(values), 4),
@@ -212,6 +257,71 @@ def probability_buckets(items: list[dict], *, bins: int = 10) -> dict:
 def execution_linked(item: dict) -> bool:
     attribution = item.get("attribution") or ""
     return bool(attribution) and "deal-only" not in attribution
+
+
+def shadow_episode_window(item: dict) -> tuple[datetime, datetime] | None:
+    start = parse_any_utc(item.get("bar_timestamp") or item.get("timestamp") or "")
+    if start is None:
+        return None
+    timeframe = str(item.get("timeframe") or "").upper().replace("PERIOD_", "")
+    minutes = TIMEFRAME_MINUTES.get(timeframe, 5)
+    bars = numeric(item.get("outcome_bars_held"), numeric(item.get("bars_held"), 1.0)) or 1.0
+    duration_minutes = max(1.0, float(bars)) * minutes
+    return start, start + timedelta(minutes=duration_minutes)
+
+
+def overlap_aware_shadow_analysis(selected_rows: list[dict]) -> dict:
+    episodes = []
+    for item in selected_rows:
+        window = shadow_episode_window(item)
+        if window is None:
+            continue
+        episodes.append((window[0], window[1], item))
+    episodes.sort(key=lambda entry: (entry[0], int(entry[2].get("prediction_id") or entry[2].get("id") or 0)))
+    if not episodes:
+        return {
+            "available": False,
+            "reason": "selected shadow outcomes do not have parseable episode timestamps",
+            "selected_outcomes": len(selected_rows),
+        }
+
+    non_overlapping = []
+    previous_end = None
+    for start, end, item in episodes:
+        if previous_end is None or start >= previous_end:
+            non_overlapping.append(item)
+            previous_end = end
+    events = []
+    for start, end, _item in episodes:
+        events.append((end, 0, -1))
+        events.append((start, 1, 1))
+    events.sort()
+    active = 0
+    max_active = 0
+    for _stamp, _order, delta in events:
+        active += delta
+        max_active = max(max_active, active)
+    bars_held = [numeric(item.get("outcome_bars_held"), numeric(item.get("bars_held"), 1.0)) or 1.0 for _start, _end, item in episodes]
+    non_overlap_values = [numeric(item.get("outcome_net_r"), 0.0) or 0.0 for item in non_overlapping]
+    return {
+        "available": True,
+        "selected_outcomes": len(selected_rows),
+        "timestamped_episodes": len(episodes),
+        "non_overlapping_episodes": len(non_overlapping),
+        "overlapping_episodes_excluded": len(episodes) - len(non_overlapping),
+        "overlap_fraction": round((len(episodes) - len(non_overlapping)) / len(episodes), 4) if episodes else None,
+        "max_concurrent_episodes": max_active,
+        "mean_bars_held": rounded(statistics.fmean(bars_held), 4) if bars_held else None,
+        "median_bars_held": rounded(percentile(bars_held, 0.5), 4),
+        "dependence_block_length": max(2, int(round(percentile(bars_held, 0.5) or 2))),
+        "non_overlapping_metrics": outcome_metrics(
+            non_overlap_values,
+            unit="R",
+            dependence_block_length=max(2, int(round(percentile(bars_held, 0.5) or 2))),
+        ),
+        "construction": "greedy non-overlapping episodes selected in time order using bar timestamp plus bars-held times timeframe minutes",
+        "note": "Non-overlapping filtering and block bootstrap reduce dependence inflation; neither turns overlapping forward labels into fully independent observations.",
+    }
 
 
 def parse_time_candidates(*values: str) -> list[datetime]:
@@ -356,7 +466,12 @@ def shadow_summary() -> dict:
         if not (item.get("raw_signal") in {"long", "short"} and item.get("side") == item.get("raw_signal"))
     ]
     net_r = [numeric(item.get("outcome_net_r"), 0.0) or 0.0 for item in selected_rows]
-    metrics = outcome_metrics(net_r, unit="R")
+    overlap_analysis = overlap_aware_shadow_analysis(selected_rows)
+    metrics = outcome_metrics(
+        net_r,
+        unit="R",
+        dependence_block_length=int(overlap_analysis.get("dependence_block_length") or 2),
+    )
     calibration_items = []
     for item in detailed:
         probability = numeric(item.get("probability_long")) if item.get("side") == "long" else numeric(item.get("probability_short"))
@@ -433,6 +548,7 @@ def shadow_summary() -> dict:
             "artifacts": artifact_rows[:20],
         },
         "dependence_note": "Long and short labels from the same bar share market path dependence; outcome-row counts are not independent-sample proof.",
+        "overlap_analysis": overlap_analysis,
         "rows": outcome_rows_included,
     }
 

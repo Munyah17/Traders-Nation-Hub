@@ -10,9 +10,11 @@ from unittest.mock import patch
 import joblib
 import numpy as np
 import pandas as pd
+from fastapi import HTTPException
 from sklearn.ensemble import HistGradientBoostingClassifier
 
 import backend.app.db as db
+from backend.app.routers.bots import delete_bot
 from backend.app.routers.training import training_model_registry
 from backend.app.services.market_data import upsert_market_bars
 from backend.app.services.model_governance import build_dataset_manifest, register_model_artifact, review_model_artifact
@@ -351,6 +353,9 @@ class GovernanceLineageTests(TempDatabaseCase):
             "INSERT INTO ai_decisions(bot_id,symbol,timeframe,action,confidence,risk_multiplier,rationale,payload) VALUES(?,'XAUUSD','M15','hold',0.5,1.0,'test','{}')",
             (bot_id,),
         )
+        with self.assertRaises(HTTPException) as raised:
+            delete_bot(bot_id)
+        self.assertEqual(raised.exception.status_code, 409)
         with self.assertRaises(sqlite3.IntegrityError):
             db.execute("DELETE FROM bots WHERE id=?", (bot_id,))
         self.assertIsNotNone(db.row("SELECT id FROM ai_decisions WHERE bot_id=?", (bot_id,)))

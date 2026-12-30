@@ -266,6 +266,12 @@ def patch_bot(bot_id: int, payload: BotPatch) -> dict:
 @router.delete("/{bot_id}", status_code=204)
 def delete_bot(bot_id: int) -> None:
     get_bot_or_404(bot_id)
+    decision_count = row("SELECT COUNT(*) AS count FROM ai_decisions WHERE bot_id=?", (bot_id,))
+    if int((decision_count or {}).get("count") or 0):
+        raise HTTPException(
+            status_code=409,
+            detail="cannot delete a bot with immutable AI decision history; stop or retire the bot instead",
+        )
     execute("DELETE FROM bots WHERE id=?", (bot_id,))
 
 

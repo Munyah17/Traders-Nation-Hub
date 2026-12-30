@@ -1,16 +1,24 @@
 {
-  "version": "0.0.64",
+  "version": "0.0.65",
   "increment": "0.0.1",
-  "buildCount": 64,
-  "updatedAt": "2026-12-30T12:37:27.492Z",
+  "buildCount": 65,
+  "updatedAt": "2026-12-30T12:40:27.357Z",
   "history": [
     {
-      "version": "0.0.64",
+      "version": "0.0.65",
       "commit": null,
-      "date": "2026-12-30T12:37:27.492Z",
+      "date": "2026-12-30T12:40:27.357Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.64",
+      "commit": "7345417",
+      "date": "2026-12-30T14:37:27+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Correct scalp training evidence lineage and outcomes"
     },
     {
       "version": "0.0.63",

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.73",
+  "version": "0.0.74",
   "increment": "0.0.1",
-  "buildCount": 73,
-  "updatedAt": "2026-12-30T17:13:53.631Z",
+  "buildCount": 74,
+  "updatedAt": "2026-12-30T19:58:13.807Z",
   "history": [
     {
-      "version": "0.0.73",
+      "version": "0.0.74",
       "commit": null,
-      "date": "2026-12-30T17:13:53.631Z",
+      "date": "2026-12-30T19:58:13.807Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.73",
+      "commit": "1f96bfc",
+      "date": "2026-12-30T19:13:53+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Preserve synthetic symbol casing in model artifacts"
     },
     {
       "version": "0.0.72",

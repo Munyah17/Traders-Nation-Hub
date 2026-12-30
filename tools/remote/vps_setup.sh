@@ -3,10 +3,16 @@
 # Run on the Ubuntu VPS (162.35.119.7) as root:
 #   curl -fsSL <this-file> | bash
 # or paste the whole file into the Interserver web console shell.
+#
+# This VPS also hosts other production services (MediaMTX streaming +
+# AeroTrack ingest + a Caddy on :443). This script COEXISTS with them:
+# it never replaces an existing /etc/caddy/Caddyfile — it appends a
+# dedicated site block on :8443 and reloads Caddy gracefully.
 set -euo pipefail
 
 FRP_VERSION="0.61.2"
 VPS_IP="162.35.119.7"
+APP_PORT="8443"
 
 echo "==> packages"
 apt-get update -qq
@@ -42,6 +48,7 @@ fi
 mkdir -p /etc/frp
 cat > /etc/frp/frps.toml <<EOF
 bindPort = 7000
+proxyBindAddr = "127.0.0.1"
 auth.token = "${FRP_TOKEN}"
 EOF
 
@@ -60,22 +67,36 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
 
-cat > /etc/caddy/Caddyfile <<EOF
-${VPS_IP}.nip.io {
+# Coexistence: append our site block only if it is not already present.
+# Never overwrite an existing Caddyfile — other sites may live there.
+if [ ! -f /etc/caddy/Caddyfile ]; then
+  cat > /etc/caddy/Caddyfile <<EOF
+${VPS_IP}.nip.io:${APP_PORT} {
 	reverse_proxy 127.0.0.1:8000
 }
 EOF
+elif ! grep -q "Money More app tunnel" /etc/caddy/Caddyfile; then
+  cat >> /etc/caddy/Caddyfile <<EOF
+
+# Money More app tunnel endpoint (separate port, reuses same managed cert)
+${VPS_IP}.nip.io:${APP_PORT} {
+	reverse_proxy 127.0.0.1:8000
+}
+EOF
+fi
 
 echo "==> firewall"
 ufw allow 22/tcp >/dev/null
 ufw allow 80/tcp >/dev/null
 ufw allow 443/tcp >/dev/null
+ufw allow "${APP_PORT}/tcp" >/dev/null
 ufw allow 7000/tcp >/dev/null
 ufw --force enable >/dev/null
 
 systemctl daemon-reload
 systemctl enable --now frps caddy
-systemctl restart caddy
+# Graceful reload, not restart — keeps existing sites serving.
+systemctl reload caddy 2>/dev/null || systemctl restart caddy
 
 echo
 echo "============================================================"
@@ -83,5 +104,5 @@ echo "  frps token (paste into tools/remote/frpc.toml auth.token):"
 echo "  ${FRP_TOKEN}"
 echo "============================================================"
 echo "  App URL once the laptop tunnel connects:"
-echo "  https://${VPS_IP}.nip.io"
+echo "  https://${VPS_IP}.nip.io:${APP_PORT}"
 echo "============================================================"

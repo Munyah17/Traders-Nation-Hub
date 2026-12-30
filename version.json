@@ -1,16 +1,24 @@
 {
-  "version": "0.0.68",
+  "version": "0.0.69",
   "increment": "0.0.1",
-  "buildCount": 68,
-  "updatedAt": "2026-12-30T12:56:36.019Z",
+  "buildCount": 69,
+  "updatedAt": "2026-12-30T14:07:48.731Z",
   "history": [
     {
-      "version": "0.0.68",
+      "version": "0.0.69",
       "commit": null,
-      "date": "2026-12-30T12:56:36.019Z",
+      "date": "2026-12-30T14:07:48.731Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.68",
+      "commit": "79a32be",
+      "date": "2026-12-30T14:56:35+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Keep chart tests isolated and tighten skill guidance"
     },
     {
       "version": "0.0.67",

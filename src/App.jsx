@@ -1398,6 +1398,23 @@ function App() {
     }
   }
 
+  async function forceRefresh() {
+    try {
+      if ('serviceWorker' in navigator) {
+        const registrations = await navigator.serviceWorker.getRegistrations()
+        await Promise.all(registrations.map((registration) => registration.unregister()))
+      }
+      if ('caches' in window) {
+        const keys = await caches.keys()
+        await Promise.all(keys.map((key) => caches.delete(key)))
+      }
+      sessionStorage.clear()
+      // localStorage is preserved on purpose: it holds the API token and preferences.
+    } finally {
+      window.location.reload()
+    }
+  }
+
   async function runAction(label, action, successMessage = 'Action completed.') {
     setBusy(label)
     setError('')
@@ -2123,6 +2140,9 @@ function App() {
         </nav>
 
         <div className="sidebar-footer" role="group" aria-label="System status summary">
+          <button type="button" className="primary sidebar-refresh" onClick={forceRefresh} title="Clear cached code and session state, then reload fresh">
+            ⟳ Force Refresh
+          </button>
           <div className="status-row">
             <span>Backend</span>
             <Pill tone={health ? 'good' : 'bad'}>{health ? 'Online' : 'Offline'}</Pill>
@@ -2163,6 +2183,7 @@ function App() {
             <span className="refresh-meta">{lastUpdated ? `Updated ${formatTimestamp(lastUpdated)}` : 'Not updated yet'}</span>
             <button type="button" onClick={() => setPaused((current) => !current)}>{paused ? 'Resume Updates' : 'Pause Updates'}</button>
             <button type="button" className="secondary" onClick={refreshNow} disabled={refreshing}>{refreshing ? 'Refreshing…' : 'Refresh Data'}</button>
+            <button type="button" className="secondary" onClick={forceRefresh} title="Clear cached code and session state, then reload fresh">Force Refresh</button>
             {desktopLayout && <ThemeToggle />}
           </div>
         </header>

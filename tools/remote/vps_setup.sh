@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# One-shot VPS bootstrap for the Money More remote tunnel.
+# Run on the Ubuntu VPS (162.35.119.7) as root:
+#   curl -fsSL <this-file> | bash
+# or paste the whole file into the Interserver web console shell.
+set -euo pipefail
+
+FRP_VERSION="0.61.2"
+VPS_IP="162.35.119.7"
+
+echo "==> packages"
+apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl tar ufw >/dev/null
+
+echo "==> caddy (official repo)"
+if ! command -v caddy >/dev/null; then
+  apt-get install -y -qq debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/gpg.key \
+    | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+  curl -fsSL https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt \
+    -o /etc/apt/sources.list.d/caddy-stable.list
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq caddy >/dev/null
+fi
+
+echo "==> frp ${FRP_VERSION}"
+if [ ! -x /usr/local/bin/frps ]; then
+  tmpdir=$(mktemp -d)
+  curl -fsSL "https://github.com/fatedier/frp/releases/download/v${FRP_VERSION}/frp_${FRP_VERSION}_linux_amd64.tar.gz" -o "$tmpdir/frp.tgz"
+  tar -xzf "$tmpdir/frp.tgz" -C "$tmpdir"
+  install -m 0755 "$tmpdir/frp_${FRP_VERSION}_linux_amd64/frps" /usr/local/bin/frps
+  rm -rf "$tmpdir"
+fi
+
+FRP_TOKEN="$(cat /root/.frps_token 2>/dev/null || true)"
+if [ -z "$FRP_TOKEN" ]; then
+  FRP_TOKEN="$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9_-' | head -c 43)"
+  echo "$FRP_TOKEN" > /root/.frps_token
+  chmod 600 /root/.frps_token
+fi
+
+mkdir -p /etc/frp
+cat > /etc/frp/frps.toml <<EOF
+bindPort = 7000
+auth.token = "${FRP_TOKEN}"
+EOF
+
+cat > /etc/systemd/system/frps.service <<'EOF'
+[Unit]
+Description=frp server
+After=network.target
+
+[Service]
+ExecStart=/usr/local/bin/frps -c /etc/frp/frps.toml
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat > /etc/caddy/Caddyfile <<EOF
+${VPS_IP}.nip.io {
+	reverse_proxy 127.0.0.1:8000
+}
+EOF
+
+echo "==> firewall"
+ufw allow 22/tcp >/dev/null
+ufw allow 80/tcp >/dev/null
+ufw allow 443/tcp >/dev/null
+ufw allow 7000/tcp >/dev/null
+ufw --force enable >/dev/null
+
+systemctl daemon-reload
+systemctl enable --now frps caddy
+systemctl restart caddy
+
+echo
+echo "============================================================"
+echo "  frps token (paste into tools/remote/frpc.toml auth.token):"
+echo "  ${FRP_TOKEN}"
+echo "============================================================"
+echo "  App URL once the laptop tunnel connects:"
+echo "  https://${VPS_IP}.nip.io"
+echo "============================================================"

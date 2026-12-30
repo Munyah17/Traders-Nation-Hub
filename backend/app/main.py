@@ -4,9 +4,10 @@ import os
 from contextlib import suppress
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .db import init_db, rows
 from .routers import accounts, ai, analytics, autonomy, backtests, bots, broker_audit, charts, chat, event_trading, mt5, risk, trades, trading, training
@@ -126,3 +127,23 @@ app.include_router(charts.router)
 app.include_router(trades.router)
 app.include_router(trading.router)
 app.include_router(chat.router)
+
+
+# Serve the built Vite app when present so a single exposed port offers the
+# whole dashboard (e.g. through the VPS tunnel). API routes stay registered
+# above and are not shadowed; unknown /api paths still 404 rather than
+# returning index.html.
+DIST_DIR = Path(__file__).resolve().parents[2] / "dist"
+if DIST_DIR.is_dir():
+    assets_dir = DIST_DIR / "assets"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="app-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa_index(full_path: str):
+        if full_path.startswith("api/") or full_path == "api":
+            raise HTTPException(status_code=404)
+        candidate = (DIST_DIR / full_path).resolve()
+        if full_path and candidate.is_file() and candidate.is_relative_to(DIST_DIR):
+            return FileResponse(candidate)
+        return FileResponse(DIST_DIR / "index.html")

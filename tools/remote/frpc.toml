@@ -1,0 +1,14 @@
+# frp client — exposes the local control-plane backend through the VPS.
+# Start with: tools\remote\frpc.exe -c tools\remote\frpc.toml
+# The VPS listens on :7000 (frps) and reverse-proxies HTTPS -> this tunnel.
+serverAddr = "162.35.119.7"
+serverPort = 7000
+# Must match auth.token in frps.toml on the VPS (written by tools/remote/vps_setup.sh).
+auth.token = "REPLACE_WITH_FRPS_TOKEN"
+
+[[proxies]]
+name = "moneymore-app"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8000
+remotePort = 8000

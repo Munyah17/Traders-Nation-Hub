@@ -76,3 +76,6 @@ tmp_verify*/
 # Local screenshot evidence artifacts
 mt5_screen.png
 probe-screens/
+
+# frp client binary (downloaded, not committed)
+tools/remote/frpc.exe

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.70",
+  "version": "0.0.71",
   "increment": "0.0.1",
-  "buildCount": 70,
-  "updatedAt": "2026-12-30T14:50:24.104Z",
+  "buildCount": 71,
+  "updatedAt": "2026-12-30T17:11:18.969Z",
   "history": [
     {
-      "version": "0.0.70",
+      "version": "0.0.71",
       "commit": null,
-      "date": "2026-12-30T14:50:24.104Z",
+      "date": "2026-12-30T17:11:18.969Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.70",
+      "commit": "ebca90f",
+      "date": "2026-12-30T16:50:23+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Broker-context bar provenance, outcome-learning dependence analysis, and EA telemetry"
     },
     {
       "version": "0.0.69",

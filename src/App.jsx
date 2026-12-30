@@ -3,6 +3,7 @@ import versionInfo from '../version.json'
 import { api } from './lib/api'
 import { useColorScheme } from './lib/useColorScheme'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
+import ChartsPage from './components/ChartsPage'
 import MLKnowledgeHub from './components/MLKnowledgeHub'
 import ProfileMenu from './components/ProfileMenu'
 import TradingPage from './components/TradingPage'
@@ -52,6 +53,7 @@ const emptyBot = {
 const navigation = [
   { id: 'overview', label: 'Dashboard', hint: 'System state' },
   { id: 'trading', label: 'Trading', hint: 'Manual control' },
+  { id: 'charts', label: 'Charts', hint: 'Market analysis' },
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
   { id: 'trades', label: 'Trades', hint: 'Results & money' },
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
@@ -877,6 +879,14 @@ function NavIcon({ id }) {
       <>
         <path d="M12 3l7 3v5c0 4.5-2.9 8.4-7 10-4.1-1.6-7-5.5-7-10V6l7-3z" />
         <path d="M12 8v5M12 16h.01" />
+      </>
+    ),
+    charts: (
+      <>
+        <path d="M8 5v3M8 16v3" />
+        <rect x="6" y="8" width="4" height="8" rx="1" />
+        <path d="M16 3v4M16 15v4" />
+        <rect x="14" y="7" width="4" height="8" rx="1" />
       </>
     ),
     backtests: (
@@ -3139,6 +3149,8 @@ function App() {
         )}
 
         {tab === 'trading' && <TradingPage accounts={accounts} />}
+
+        {tab === 'charts' && <ChartsPage />}
 
         {tab === 'trades' && (
           <section className="page-grid" aria-label="Trades report">

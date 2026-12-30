@@ -1,7 +1,7 @@
 {
   "name": "money-more-app",
   "private": true,
-  "version": "0.0.62",
+  "version": "0.0.63",
   "type": "module",
   "scripts": {
     "prepare": "node tools/version-tracker.mjs install-hooks",
@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@fontsource-variable/lexend": "5.3.1",
+    "lightweight-charts": "^5.4.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },

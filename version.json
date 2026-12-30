@@ -1,16 +1,24 @@
 {
-  "version": "0.0.62",
+  "version": "0.0.63",
   "increment": "0.0.1",
-  "buildCount": 62,
-  "updatedAt": "2026-12-29T23:15:29.338Z",
+  "buildCount": 63,
+  "updatedAt": "2026-12-30T12:32:30.515Z",
   "history": [
     {
-      "version": "0.0.62",
+      "version": "0.0.63",
       "commit": null,
-      "date": "2026-12-29T23:15:29.338Z",
+      "date": "2026-12-30T12:32:30.515Z",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.62",
+      "commit": "279880f",
+      "date": "2026-12-30T14:20:04+02:00",
       "author": "Munyah17",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Add synthetic-index readiness layer for Deriv and Weltrade SyntX"
     },
     {
       "version": "0.0.61",

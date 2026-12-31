@@ -4215,6 +4215,31 @@ button.danger-outline:hover {
   white-space: nowrap;
 }
 
+@media (max-width: 900px) {
+  .charts-bar {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  .chart-symbol-select,
+  .chart-symbol-input {
+    flex: 1 1 45%;
+    min-width: 120px;
+  }
+}
+
+@media (max-width: 640px) {
+  .charts-bar {
+    gap: 5px;
+  }
+
+  .charts-bar input,
+  .charts-bar select {
+    flex: 1 1 30%;
+    min-width: 88px;
+  }
+}
+
 .charts-bar input,
 .charts-bar select {
   padding: 5px 7px;

@@ -1,16 +1,24 @@
 {
-  "version": "0.0.81",
+  "version": "0.0.82",
   "increment": "0.0.1",
-  "buildCount": 81,
-  "updatedAt": "2026-12-31T12:04:24.404Z",
+  "buildCount": 82,
+  "updatedAt": "2026-12-31T12:04:29.316Z",
   "history": [
     {
-      "version": "0.0.81",
+      "version": "0.0.82",
       "commit": null,
-      "date": "2026-12-31T12:04:24.404Z",
+      "date": "2026-12-31T12:04:29.316Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.81",
+      "commit": "7150a90",
+      "date": "2026-12-31T14:04:24+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Graduated five-level autonomy ladder with supervisor gating"
     },
     {
       "version": "0.0.80",

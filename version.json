@@ -1,16 +1,24 @@
 {
-  "version": "0.0.90",
+  "version": "0.0.91",
   "increment": "0.0.1",
-  "buildCount": 90,
-  "updatedAt": "2026-12-31T13:31:56.373Z",
+  "buildCount": 91,
+  "updatedAt": "2026-12-31T13:42:37.613Z",
   "history": [
     {
-      "version": "0.0.90",
+      "version": "0.0.91",
       "commit": null,
-      "date": "2026-12-31T13:31:56.373Z",
-      "author": "Devin",
+      "date": "2026-12-31T13:42:37.613Z",
+      "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.90",
+      "commit": "713c54c",
+      "date": "2026-12-31T15:31:56+02:00",
+      "author": "Devin",
+      "type": "commit",
+      "summary": "Laptop always-on duty: watchdog task + no-sleep power profile"
     },
     {
       "version": "0.0.89",

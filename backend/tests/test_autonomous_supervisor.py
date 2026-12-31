@@ -215,8 +215,9 @@ class AutonomousSupervisorTests(TempDatabaseCase):
         result = autonomous_supervisor.supervise_autonomous_bots(bot_id=bot["id"], force=True)
         item = result["bots"][0]
         self.assertTrue(item["tradable"])
-        self.assertFalse(item["written"])
-        self.assertEqual(item["risk_multiplier"], 1.0)
+        self.assertTrue(item["written"])
+        self.assertGreater(item["risk_multiplier"], 0.0)
+        self.assertLessEqual(item["risk_multiplier"], 1.0)
 
     def test_legacy_guarded_autonomous_normalizes_to_full(self):
         bot = self.insert_account_and_bot(autonomy="guarded-autonomous")

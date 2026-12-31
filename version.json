@@ -1,16 +1,24 @@
 {
-  "version": "0.0.88",
+  "version": "0.0.89",
   "increment": "0.0.1",
-  "buildCount": 88,
-  "updatedAt": "2026-12-31T13:10:33.046Z",
+  "buildCount": 89,
+  "updatedAt": "2026-12-31T13:15:48.285Z",
   "history": [
     {
-      "version": "0.0.88",
+      "version": "0.0.89",
       "commit": null,
-      "date": "2026-12-31T13:10:33.046Z",
-      "author": "Munyah17",
+      "date": "2026-12-31T13:15:48.285Z",
+      "author": "Devin",
       "type": "build",
       "summary": "Application build"
+    },
+    {
+      "version": "0.0.88",
+      "commit": "9e30d0a",
+      "date": "2026-12-31T15:10:41+02:00",
+      "author": "Devin",
+      "type": "build",
+      "summary": "Full autonomy now means power of attorney, not supervisor step-away"
     },
     {
       "version": "0.0.87",

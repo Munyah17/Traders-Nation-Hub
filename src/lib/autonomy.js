@@ -14,5 +14,5 @@ export const AUTONOMY_LEVEL_OPTIONS = [
   { value: 'analysis-signal', label: 'Analysis & signal (advisory filter)' },
   { value: 'semi-autonomous', label: 'Semi-autonomous (gated, 50% risk)' },
   { value: 'guided-autonomous', label: 'Guided autonomy (fully ML-gated)' },
-  { value: 'full-autonomous', label: 'Full autonomy (the app runs it for you)' },
+  { value: 'full-autonomous', label: 'Full autonomy (the app decides for itself)' },
 ]

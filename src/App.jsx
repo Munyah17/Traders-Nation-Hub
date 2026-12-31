@@ -35,7 +35,7 @@ const MODEL_REVIEW_ACTIONS = {
   retire: 'Retire artifact',
   'reset-to-challenger': 'Reset to challenger',
 }
-const AUTONOMY_LEVEL_HINT = 'A graduated trust ladder. Analysis only computes and records the ML signal without trading. Analysis & signal adds an advisory direction filter on the EA\'s own setups when fresh validated analysis exists. Semi-autonomous gates entries on validated ML evidence at half the configured risk. Guided autonomy fully gates entries on the shadow-champion artifact. Full autonomy hands the app power of attorney: it keeps applying your latest approved decisions and validated signals on its own while the EA executes inside the hard risk limits.'
+const AUTONOMY_LEVEL_HINT = 'A graduated trust ladder. Analysis only computes and records the ML signal without trading. Analysis & signal adds an advisory direction filter on the EA\'s own setups when fresh validated analysis exists. Semi-autonomous gates entries on validated ML evidence at half the configured risk. Guided autonomy fully gates entries on the shadow-champion artifact. Full autonomy hands the app power of attorney: it makes and applies its own decisions from the calendar, market state, and account risk on its own schedule while the EA executes inside the hard risk limits.'
 
 const emptyBot = {
   account_id: '',
@@ -1935,7 +1935,7 @@ function App() {
     requestConfirmation({
       eyebrow: 'Autonomy level',
       title: `Set ${bot.name} to ${level}?`,
-      message: `This moves the bot to ${level} on the autonomy ladder and rewrites its MT5 control file.${level === 'full-autonomous' ? ' Full autonomy gives the app power of attorney: it keeps applying your latest approved decisions and validated signals on its own while the EA executes; hard risk limits still apply.' : ''}`,
+      message: `This moves the bot to ${level} on the autonomy ladder and rewrites its MT5 control file.${level === 'full-autonomous' ? ' Full autonomy gives the app power of attorney: it makes and applies its own decisions on its own schedule while the EA executes; hard risk limits still apply.' : ''}`,
       confirmLabel: 'Set Autonomy Level',
       tone: level === 'full-autonomous' ? 'warning' : 'info',
       action: () => runAction('autonomy-level', () => api.patch(`/api/bots/${botId}`, { autonomy_level: level }), `Autonomy level set to ${level} for ${bot.name}.`),

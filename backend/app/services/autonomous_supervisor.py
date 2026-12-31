@@ -8,9 +8,11 @@ kill-switch, and catastrophic-equity controls locally.
 
 import json
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 from ..db import execute, rows, row
+from .ai_engine import analyze
 from .control_plane import (
     analysis_fields_from_control,
     bot_files_root,
@@ -289,11 +291,12 @@ def combine_symbol_evaluations(evaluations: list[dict]) -> dict:
 
 
 def latest_applied_decision(bot: dict) -> dict | None:
-    """Newest still-fresh AI Governor decision the owner applied to this bot.
+    """Newest still-fresh authoritative decision for this bot.
 
-    A decision stays authoritative for its prediction horizon; after that the
-    bot falls back to validated signals or its own EA analysis rather than
-    trading on stale judgment.
+    Covers both owner-applied decisions and self-governed ones (the app marks
+    its own with payload.self_governed). A decision stays authoritative for
+    its prediction horizon; after that the supervisor makes a new one rather
+    than trading on stale judgment.
     """
     item = row(
         """
@@ -318,6 +321,152 @@ def latest_applied_decision(bot: dict) -> dict | None:
         "news_block": bool(payload.get("news_block")),
         "confidence": item.get("confidence"),
         "action": item.get("action") or "",
+        "self_governed": bool(payload.get("self_governed")),
+        "expires_at": expires.isoformat(),
+    }
+
+
+ISO_CURRENCIES = {
+    "USD", "EUR", "GBP", "JPY", "AUD", "NZD", "CAD", "CHF", "CNH",
+    "SGD", "HKD", "NOK", "SEK", "MXN", "ZAR", "TRY", "PLN",
+}
+SELF_GOVERN_LOOKAHEAD_HOURS = 24
+
+
+def symbol_currencies(symbol: str) -> list[str]:
+    """Currencies whose macro events can plausibly move this symbol."""
+    from .synthetic_instruments import is_synthetic_symbol
+
+    if is_synthetic_symbol(symbol):
+        return []
+    code = re.sub(r"[^A-Z]", "", symbol.upper())
+    if len(code) >= 6 and code[:3] in ISO_CURRENCIES and code[3:6] in ISO_CURRENCIES:
+        return [code[:3], code[3:6]]
+    return ["USD"]
+
+
+def market_drift(symbol: str, timeframe: str, bars: int = 16) -> str:
+    found = rows(
+        """
+        SELECT close FROM market_bars
+        WHERE symbol=? AND timeframe=?
+        ORDER BY timestamp DESC LIMIT ?
+        """,
+        (normalize_symbol_for_storage(symbol).upper(), timeframe.upper(), bars + 1),
+    )
+    closes = [float(item["close"]) for item in found if item.get("close") is not None]
+    if len(closes) < 2 or not closes[-1]:
+        return "no stored bars"
+    change = (closes[0] - closes[-1]) / closes[-1] * 100
+    return f"{change:+.2f}% over the last {len(closes) - 1} {timeframe} bars"
+
+
+def upcoming_events_context(symbols: list[str], hours: int = SELF_GOVERN_LOOKAHEAD_HOURS) -> str:
+    currencies = sorted({currency for symbol in symbols for currency in symbol_currencies(symbol)})
+    if not currencies:
+        return "none (symbols are synthetic/RNG-priced; the macro calendar does not apply)"
+    now = utc_now()
+    marks = ",".join("?" for _ in currencies)
+    events = rows(
+        f"""
+        SELECT title, currency, importance, timestamp, actual, forecast, previous
+        FROM economic_events
+        WHERE timestamp>=? AND timestamp<=? AND currency IN ({marks})
+          AND lower(importance) IN ('high','medium')
+        ORDER BY timestamp ASC LIMIT 8
+        """,
+        (now.strftime("%Y-%m-%dT%H:%M:%SZ"), (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"), *currencies),
+    )
+    if not events:
+        return f"no high/medium impact events in the next {hours}h for {', '.join(currencies)}"
+    lines = []
+    for event in events:
+        detail = f"forecast {event['forecast']} vs previous {event['previous']}" if event.get("forecast") is not None else "no forecast stored"
+        if event.get("actual") is not None:
+            detail = f"actual {event['actual']} vs {detail}"
+        lines.append(f"{event['title']} [{event['currency']}, {event['importance']}] at {event['timestamp']} ({detail})")
+    return "; ".join(lines)
+
+
+def self_governance_context(bot: dict, symbols: list[str], timeframe: str) -> str:
+    parts = [
+        f"Self-governing decision for bot '{bot.get('name')}' trading {', '.join(symbols) or 'no symbols'} "
+        f"on {timeframe} in {bot.get('strategy_mode') or 'adaptive'} mode.",
+        f"Upcoming macro events for traded currencies (next {SELF_GOVERN_LOOKAHEAD_HOURS}h): "
+        f"{upcoming_events_context(symbols)}",
+    ]
+    drift = "; ".join(f"{symbol}: {market_drift(symbol, timeframe)}" for symbol in symbols[:3])
+    parts.append(f"Recent market drift: {drift or 'no stored bars'}.")
+    snapshot = row("SELECT * FROM equity_snapshots WHERE magic=? ORDER BY id DESC LIMIT 1", (bot.get("magic"),))
+    if snapshot:
+        parts.append(
+            f"Latest recorded account state: equity {snapshot.get('equity')}, balance {snapshot.get('balance')}, "
+            f"floating {snapshot.get('floating_profit')}, positions {snapshot.get('positions')}."
+        )
+    runtime = bot_runtime(bot)
+    if runtime.get("ea_connected"):
+        parts.append(
+            f"Live EA state: {runtime.get('ea_positions') or 0} open position(s), "
+            f"equity {runtime.get('ea_equity')}, halted={bool(runtime.get('ea_halted'))}."
+        )
+    return "\n".join(parts)
+
+
+def self_governed_decision(bot: dict) -> dict | None:
+    """Make and approve a bounded decision on the app's own authority.
+
+    At full-autonomous the app is the owner: it assembles the context it can
+    see (calendar, market drift, account state), asks the same decision engine
+    the owner uses in Market Analysis, records the outcome as a self-approved
+    decision, and carries it until the horizon expires.
+    """
+    symbols = bot_symbols(bot)
+    if not symbols:
+        return None
+    primary = symbols[0]
+    timeframe = str(bot.get("timeframe") or "M15").upper()
+    context = self_governance_context(bot, symbols, timeframe)
+    try:
+        decision = analyze(primary, timeframe, context)
+    except Exception:
+        return None
+    horizon = int(decision.get("prediction_horizon_bars") or 16)
+    feature_version = decision.get("feature_version") or (
+        "external-llm-risk-governor-v1" if decision.get("provider") else "embedded-context-risk-governor-v1"
+    )
+    stored_payload = {
+        **decision,
+        "applied": True,
+        "self_governed": True,
+        "applied_requested": False,
+        "autonomy_level": "full-autonomous",
+        "context": context[:1200],
+    }
+    decision_id = execute(
+        """
+        INSERT INTO ai_decisions(
+            bot_id,account_id,symbol,timeframe,action,confidence,risk_multiplier,rationale,payload,
+            provider,model,fallback,prediction_target,prediction_horizon_bars,feature_version,execution_owner,applied
+        )
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        """,
+        (
+            bot.get("id"), bot.get("account_id"), primary, timeframe,
+            decision["action"], decision["confidence"], decision["risk_multiplier"], decision["rationale"],
+            json.dumps(stored_payload), decision.get("provider", ""), decision.get("model", ""),
+            int(bool(decision.get("fallback"))), "risk-governor-control", horizon,
+            feature_version, "deterministic-ea", 1,
+        ),
+    )
+    expires = utc_now() + timedelta(minutes=timeframe_minutes_value(timeframe) * horizon)
+    return {
+        "id": decision_id,
+        "ai_bias": decision.get("ai_bias") or "neutral",
+        "risk_multiplier": decision.get("risk_multiplier"),
+        "news_block": bool(decision.get("news_block")),
+        "confidence": decision.get("confidence"),
+        "action": decision.get("action") or "",
+        "self_governed": True,
         "expires_at": expires.isoformat(),
     }
 
@@ -336,7 +485,9 @@ def preserve_control_state(bot: dict) -> dict:
 def write_supervision(bot: dict, evaluation: dict, combined: dict, *, signal_bias: str | None = None) -> dict:
     state = preserve_control_state(bot)
     now = utc_now()
-    valid_until = parse_timestamp(evaluation.get("valid_until")) if evaluation else None
+    valid_until = parse_timestamp(combined.get("valid_until")) or (
+        parse_timestamp(evaluation.get("valid_until")) if evaluation else None
+    )
     analysis = {
         "analysis_epoch": epoch(now),
         "analysis_bar_epoch": epoch(parse_timestamp((evaluation or {}).get("bar_timestamp"))),
@@ -413,26 +564,32 @@ def supervise_bot(bot: dict, *, force: bool = False) -> dict:
     signal_bias = computed_bias
 
     if level == "full-autonomous":
-        # Power of attorney: the app runs the bot like the owner would. It keeps
-        # applying the newest decision the owner approved, uses validated
-        # signals when they exist, and only leaves the EA to its own closed-bar
-        # analysis when the app has nothing fresh to say.
+        # Power of attorney: the app is the owner. It carries the newest
+        # authoritative decision (its own or the owner's latest applied word),
+        # makes a fresh self-governed decision when none is current, uses
+        # validated signals when they exist, and only leaves the EA to its own
+        # closed-bar analysis when the app genuinely has nothing to say.
         decision = latest_applied_decision(bot)
+        if not decision:
+            decision = self_governed_decision(bot)
         if decision:
+            origin = "self-governed" if decision.get("self_governed") else "owner-applied"
             signal_bias = str(decision.get("ai_bias") or "neutral")
             combined = {
                 "bias": signal_bias,
                 "risk_multiplier": max(0.0, min(1.0, float(decision.get("risk_multiplier") or 0.0))),
                 "news_block": bool(decision.get("news_block")),
                 "tradable": True,
-                "reason": f"carrying applied decision #{decision['id']} ({decision.get('action') or 'bounded analysis'}) until {decision.get('expires_at')}",
+                "valid_until": decision.get("expires_at"),
+                "dedupe_on_decision": True,
+                "reason": f"{origin} decision #{decision['id']} ({decision.get('action') or 'bounded analysis'}) in force until {decision.get('expires_at')}",
             }
         elif computed.get("tradable"):
             pass
         else:
             combined = {
                 "bias": "neutral", "risk_multiplier": 1.0, "tradable": True,
-                "reason": f"full autonomy with no fresh applied decision or validated signal; EA trades its own analysis ({computed.get('reason')})"[:700],
+                "reason": f"full autonomy with no fresh decision or validated signal; EA trades its own analysis ({computed.get('reason')})"[:700],
             }
     elif level == "analysis-only":
         # Entries stay blocked; the computed signal is still written so the
@@ -463,7 +620,12 @@ def supervise_bot(bot: dict, *, force: bool = False) -> dict:
         "tradable": bool(combined.get("tradable")), "bias": combined.get("bias"),
         "risk_multiplier": combined.get("risk_multiplier"), "reason": combined.get("reason"),
     })
-    current = analysis_already_current(bot, evaluation, combined.get("bias") or "blocked", combined.get("reason") or "")
+    current = analysis_already_current(
+        bot,
+        None if combined.get("dedupe_on_decision") else evaluation,
+        combined.get("bias") or "blocked",
+        combined.get("reason") or "",
+    )
     if force or not current:
         write_result = write_supervision(bot, evaluation, combined, signal_bias=signal_bias)
         result.update(write_result)

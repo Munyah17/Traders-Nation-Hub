@@ -120,7 +120,7 @@ export default function AutonomousTradingControl({ autonomy, bots, accounts, bus
         <li>Start writes <code>enabled=1</code> to the selected bot control file and records the setting in the backend.</li>
         <li>Pause writes <code>enabled=0</code>; new entries stop while break-even, trailing, time-exit, and catastrophic protections keep managing open positions.</li>
         <li>The EA still enforces spread, position-count, daily-loss, drawdown, float-shield, and maximum-holding limits. No validation claim is implied.</li>
-        <li>Autonomy is a graduated ladder per bot: analysis only records signals without trading; analysis &amp; signal adds an advisory direction filter; semi-autonomous gates entries on validated ML evidence at half risk; guided autonomy fully gates entries on the shadow-champion artifact; full autonomy gives the app power of attorney — it keeps applying your latest approved decisions and validated signals on its own while the EA executes inside hard limits.</li>
+        <li>Autonomy is a graduated ladder per bot: analysis only records signals without trading; analysis &amp; signal adds an advisory direction filter; semi-autonomous gates entries on validated ML evidence at half risk; guided autonomy fully gates entries on the shadow-champion artifact; full autonomy gives the app power of attorney — it makes and applies its own decisions from the calendar, market state, and account risk while the EA executes inside hard limits.</li>
       </ul>
     </section>
   )

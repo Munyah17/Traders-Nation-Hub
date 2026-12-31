@@ -153,8 +153,7 @@ export default function MT5LinkPage({ accounts = [] }) {
         />
       </div>
 
-      <div className="two-column">
-        <section className="panel" aria-label="Setup checklist">
+      <section className="panel wide" aria-label="Setup checklist">
           <div className="panel-header">
             <div>
               <h2>Familiarization Checklist</h2>
@@ -162,7 +161,7 @@ export default function MT5LinkPage({ accounts = [] }) {
             </div>
             {checklist && <Pill tone={checklist.ready ? 'good' : 'warn'}>{checklist.ready ? 'Ready' : 'Not ready'}</Pill>}
           </div>
-          <div className="table-wrap">
+          <div className="table-wrap link-checklist">
             <table>
               <thead><tr><th scope="col">Check</th><th scope="col">Status</th><th scope="col">Detail</th></tr></thead>
               <tbody>
@@ -182,7 +181,7 @@ export default function MT5LinkPage({ accounts = [] }) {
           </div>
         </section>
 
-        <section className="panel" aria-label="Terminal fingerprint">
+      <section className="panel wide" aria-label="Terminal fingerprint">
           <div className="panel-header">
             <div>
               <h2>Terminal Fingerprint</h2>
@@ -194,11 +193,11 @@ export default function MT5LinkPage({ accounts = [] }) {
               <div className="table-wrap">
                 <table>
                   <tbody>
-                    <tr><th scope="row">MQL5 root</th><td translate="no">{env.mql5_root}</td><td>{env.mql5_root_exists ? <Pill tone="good">found</Pill> : <Pill tone="bad">missing</Pill>}</td></tr>
-                    <tr><th scope="row">Terminal</th><td translate="no">terminal64.exe</td><td>{env.terminal_exists ? <Pill tone="good">found</Pill> : <Pill tone="bad">missing</Pill>}</td></tr>
-                    <tr><th scope="row">MetaEditor</th><td translate="no">MetaEditor64.exe</td><td>{env.metaeditor_exists ? <Pill tone="good">found</Pill> : <Pill tone="warn">missing</Pill>}</td></tr>
-                    <tr><th scope="row">Files bridge</th><td translate="no">{env.files_root}</td><td><Pill tone="muted">control + status files</Pill></td></tr>
-                    <tr><th scope="row">Server clock</th><td>{serverTz?.note}</td><td><Pill tone="muted">{serverTz?.model}{serverTz?.model === 'fixed' ? ` GMT+${serverTz.fixed_gmt_offset_hours}` : ''}</Pill></td></tr>
+                    <tr><th scope="row">MQL5 root</th><td data-label="Path" translate="no" className="breakable">{env.mql5_root}</td><td data-label="Status">{env.mql5_root_exists ? <Pill tone="good">found</Pill> : <Pill tone="bad">missing</Pill>}</td></tr>
+                    <tr><th scope="row">Terminal</th><td data-label="Binary" translate="no">terminal64.exe</td><td data-label="Status">{env.terminal_exists ? <Pill tone="good">found</Pill> : <Pill tone="bad">missing</Pill>}</td></tr>
+                    <tr><th scope="row">MetaEditor</th><td data-label="Binary" translate="no">MetaEditor64.exe</td><td data-label="Status">{env.metaeditor_exists ? <Pill tone="good">found</Pill> : <Pill tone="warn">missing</Pill>}</td></tr>
+                    <tr><th scope="row">Files bridge</th><td data-label="Path" translate="no" className="breakable">{env.files_root}</td><td data-label="Purpose"><Pill tone="muted">control + status files</Pill></td></tr>
+                    <tr><th scope="row">Server clock</th><td data-label="Model">{serverTz?.note}</td><td data-label="Timezone"><Pill tone="muted">{serverTz?.model}{serverTz?.model === 'fixed' ? ` GMT+${serverTz.fixed_gmt_offset_hours}` : ''}</Pill></td></tr>
                   </tbody>
                 </table>
               </div>
@@ -222,10 +221,10 @@ export default function MT5LinkPage({ accounts = [] }) {
                   <table>
                     <thead><tr><th scope="col">Live terminal</th><th scope="col">Value</th><th scope="col">Check</th></tr></thead>
                     <tbody>
-                      <tr><th scope="row">Login</th><td translate="no">{liveAccount.login ?? '—'}</td><td>{matchPill(live.login_match, 'login')}</td></tr>
-                      <tr><th scope="row">Server</th><td translate="no">{liveAccount.server ?? '—'}</td><td>{matchPill(live.server_match, 'server')}</td></tr>
-                      <tr><th scope="row">Company</th><td>{liveAccount.company ?? '—'}</td><td><Pill tone="muted">{liveAccount.currency || '—'}</Pill></td></tr>
-                      <tr><th scope="row">Build</th><td translate="no">{live.terminal?.build ?? '—'}</td><td><Pill tone="muted">{fmtBool(live.terminal?.connected, 'connected', 'offline')}</Pill></td></tr>
+                      <tr><th scope="row">Login</th><td data-label="Value" translate="no">{liveAccount.login ?? '—'}</td><td data-label="Check">{matchPill(live.login_match, 'login')}</td></tr>
+                      <tr><th scope="row">Server</th><td data-label="Value" translate="no">{liveAccount.server ?? '—'}</td><td data-label="Check">{matchPill(live.server_match, 'server')}</td></tr>
+                      <tr><th scope="row">Company</th><td data-label="Value">{liveAccount.company ?? '—'}</td><td data-label="Check"><Pill tone="muted">{liveAccount.currency || '—'}</Pill></td></tr>
+                      <tr><th scope="row">Build</th><td data-label="Value" translate="no">{live.terminal?.build ?? '—'}</td><td data-label="Check"><Pill tone="muted">{fmtBool(live.terminal?.connected, 'connected', 'offline')}</Pill></td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -234,8 +233,7 @@ export default function MT5LinkPage({ accounts = [] }) {
           ) : (
             <EmptyState title="Fingerprint unavailable">The backend did not return an environment fingerprint.</EmptyState>
           )}
-        </section>
-      </div>
+      </section>
 
       <section className="panel wide" aria-label="State reconciliation">
         <div className="panel-header">

@@ -878,6 +878,12 @@ function NavIcon({ id }) {
         <path d="M5 20a7 7 0 0 1 14 0" />
       </>
     ),
+    mt5link: (
+      <>
+        <path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1.5 1.5" />
+        <path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1.5-1.5" />
+      </>
+    ),
     bots: (
       <>
         <rect x="6" y="6" width="12" height="12" rx="2" />

@@ -1075,6 +1075,21 @@ td strong {
   font-size: 14px;
 }
 
+.link-checklist th:nth-child(2),
+.link-checklist td:nth-child(2) {
+  width: 110px;
+  white-space: nowrap;
+}
+
+.link-checklist td:last-child {
+  width: 100%;
+}
+
+.table-wrap td.breakable {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 td small {
   display: block;
   margin-top: 3px;

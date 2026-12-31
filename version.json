@@ -1,16 +1,24 @@
 {
-  "version": "0.0.93",
+  "version": "0.0.94",
   "increment": "0.0.1",
-  "buildCount": 93,
-  "updatedAt": "2026-12-31T13:47:04.358Z",
+  "buildCount": 94,
+  "updatedAt": "2026-12-31T20:29:05.756Z",
   "history": [
     {
-      "version": "0.0.93",
+      "version": "0.0.94",
       "commit": null,
-      "date": "2026-12-31T13:47:04.358Z",
-      "author": "Munyah17",
+      "date": "2026-12-31T20:29:05.756Z",
+      "author": "Devin",
       "type": "build",
       "summary": "Application build"
+    },
+    {
+      "version": "0.0.93",
+      "commit": "32bc284",
+      "date": "2026-12-31T15:48:50+02:00",
+      "author": "Devin",
+      "type": "build",
+      "summary": "Release integration: tester-evidence validation, self-governing autonomy, remote ops"
     },
     {
       "version": "0.0.92",

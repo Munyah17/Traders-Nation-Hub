@@ -1,16 +1,24 @@
 {
-  "version": "0.0.82",
+  "version": "0.0.83",
   "increment": "0.0.1",
-  "buildCount": 82,
-  "updatedAt": "2026-12-31T12:04:29.316Z",
+  "buildCount": 83,
+  "updatedAt": "2026-12-31T12:10:50.530Z",
   "history": [
     {
-      "version": "0.0.82",
+      "version": "0.0.83",
       "commit": null,
-      "date": "2026-12-31T12:04:29.316Z",
+      "date": "2026-12-31T12:10:50.530Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.82",
+      "commit": "6fcaa68",
+      "date": "2026-12-31T14:04:29+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Wrap charts control bar on tablet and mobile widths"
     },
     {
       "version": "0.0.81",

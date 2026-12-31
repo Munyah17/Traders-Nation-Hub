@@ -54,7 +54,16 @@ class SimulatorValidationTests(unittest.TestCase):
         atr = float(atr_frame.iloc[decision_index]["atr_14"])
         stop = entry - atr * 2.0
         target = entry + atr * 2.0
-        records[entry_index + 1]["high"] = target + 0.1
+        # The exit bar must clear the target without dipping below the break-even
+        # lock it would arm (~entry + 0.2). A bar containing both the trigger and
+        # the improved stop is honestly ambiguous in OHLC simulation and is now
+        # excluded rather than forced, so keep the whole bar above the lock.
+        records[entry_index + 1].update({
+            "open": entry + atr,
+            "high": target + 0.1,
+            "low": entry + atr,
+            "close": target + 0.05,
+        })
         upsert_market_bars(records)
 
         entry_utc = timestamps[entry_index] + pd.Timedelta(seconds=2)

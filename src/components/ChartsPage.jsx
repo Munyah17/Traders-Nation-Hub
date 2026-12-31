@@ -329,45 +329,40 @@ export default function ChartsPage() {
         ))}
       </div>
 
-      <div className="form-row charts-toolbar">
-        <label>Symbol
-          <input list="chart-symbols" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Type any symbol…" />
-          <datalist id="chart-symbols">
-            {symbols.map((item) => (
-              <option key={item.symbol} value={item.symbol}>
-                {item.synthetic ? `${item.provider} synthetic` : ''}{item.coverage.length === 0 ? ' — no bars' : ''}
-              </option>
-            ))}
-          </datalist>
-        </label>
-        <label>Source
-          <select value={effectiveSource} onChange={(e) => setSource(e.target.value)} disabled={!sources.length}>
-            {sources.map((item) => <option key={item} value={item}>{item === 'live' ? 'live · public feed' : item}</option>)}
-          </select>
-        </label>
-        <label>Timeframe
-          <select value={effectiveTimeframe} onChange={(e) => setTimeframe(e.target.value)} disabled={!timeframes.length}>
-            {timeframes.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        </label>
-        <label>Bars
-          <select value={limit} onChange={(e) => setLimit(Number(e.target.value))}>
-            {LIMITS.map((item) => <option key={item} value={item}>{item}</option>)}
-          </select>
-        </label>
-        <button type="button" onClick={() => setTick((t) => t + 1)} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
-      </div>
-
-      <div className="form-row charts-indicators">
-        <label><input type="checkbox" checked={showVolume} onChange={(e) => setShowVolume(e.target.checked)} /> Vol</label>
-        <label><input type="checkbox" checked={showSma} onChange={(e) => setShowSma(e.target.checked)} /> SMA 20</label>
-        <label><input type="checkbox" checked={showEma} onChange={(e) => setShowEma(e.target.checked)} /> EMA 50</label>
-        <label><input type="checkbox" checked={showBb} onChange={(e) => setShowBb(e.target.checked)} /> Bollinger 20·2</label>
-        <label>Pane
-          <select value={pane} onChange={(e) => setPane(e.target.value)}>
-            {PANES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
-          </select>
-        </label>
+      <div className="charts-bar">
+        <input
+          className="chart-symbol-input"
+          list="chart-symbols"
+          value={symbol}
+          onChange={(e) => setSymbol(e.target.value)}
+          placeholder="Symbol…"
+          aria-label="Symbol"
+        />
+        <datalist id="chart-symbols">
+          {symbols.map((item) => (
+            <option key={item.symbol} value={item.symbol}>
+              {item.synthetic ? `${item.provider} synthetic` : ''}{item.coverage.length === 0 ? ' — no bars' : ''}
+            </option>
+          ))}
+        </datalist>
+        <select value={effectiveSource} onChange={(e) => setSource(e.target.value)} disabled={!sources.length} aria-label="Source">
+          {sources.map((item) => <option key={item} value={item}>{item === 'live' ? 'live · public feed' : item}</option>)}
+        </select>
+        <select value={effectiveTimeframe} onChange={(e) => setTimeframe(e.target.value)} disabled={!timeframes.length} aria-label="Timeframe">
+          {timeframes.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} aria-label="Bar count">
+          {LIMITS.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
+        <button type="button" className="chart-icon-btn" onClick={() => setTick((t) => t + 1)} disabled={loading} title="Refresh" aria-label="Refresh data">⟳</button>
+        <span className="charts-sep" aria-hidden="true" />
+        <button type="button" className={`chart-chip${showVolume ? ' active' : ''}`} aria-pressed={showVolume} onClick={() => setShowVolume((v) => !v)}>Vol</button>
+        <button type="button" className={`chart-chip${showSma ? ' active' : ''}`} aria-pressed={showSma} onClick={() => setShowSma((v) => !v)}>SMA</button>
+        <button type="button" className={`chart-chip${showEma ? ' active' : ''}`} aria-pressed={showEma} onClick={() => setShowEma((v) => !v)}>EMA</button>
+        <button type="button" className={`chart-chip${showBb ? ' active' : ''}`} aria-pressed={showBb} onClick={() => setShowBb((v) => !v)}>BB</button>
+        <select value={pane} onChange={(e) => setPane(e.target.value)} aria-label="Indicator pane">
+          {PANES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+        </select>
       </div>
 
       {error && <p className="muted-text" role="alert">{error}</p>}

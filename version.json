@@ -1,16 +1,24 @@
 {
-  "version": "0.0.78",
+  "version": "0.0.79",
   "increment": "0.0.1",
-  "buildCount": 78,
-  "updatedAt": "2026-12-31T08:53:59.896Z",
+  "buildCount": 79,
+  "updatedAt": "2026-12-31T11:54:30.834Z",
   "history": [
     {
-      "version": "0.0.78",
+      "version": "0.0.79",
       "commit": null,
-      "date": "2026-12-31T08:53:59.896Z",
+      "date": "2026-12-31T11:54:30.834Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.78",
+      "commit": "b25ad61",
+      "date": "2026-12-31T10:53:59+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Make the charts page chart-first and multi-symbol"
     },
     {
       "version": "0.0.77",

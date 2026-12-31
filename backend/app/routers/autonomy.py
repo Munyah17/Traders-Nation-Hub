@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from ..db import execute, get_setting, row, set_setting
+from ..services.autonomous_supervisor import supervise_autonomous_bots
 from ..services.control_plane import bot_files_root, bot_runtime, control_bool, read_control_file, write_bot_control
 from .bots import public_bot
 
@@ -24,6 +25,11 @@ class AutonomousStartIn(BaseModel):
 class AutonomousPauseIn(BaseModel):
     bot_id: int | None = None
     reason: str = "dashboard autonomous pause"
+
+
+class AutonomousSuperviseIn(BaseModel):
+    bot_id: int | None = None
+    force: bool = False
 
 
 def utc_now_iso() -> str:
@@ -206,6 +212,7 @@ def start_autonomy(payload: AutonomousStartIn) -> dict:
         ai_bias="neutral",
     )
     execute("UPDATE bots SET status=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", ("running", bot["id"]))
+    supervision = supervise_autonomous_bots(bot_id=bot["id"], force=True)
     execute(
         "INSERT INTO risk_events(bot_id,account_id,event_type,severity,message,payload) VALUES(?,?,?,?,?,?)",
         (
@@ -221,8 +228,14 @@ def start_autonomy(payload: AutonomousStartIn) -> dict:
     )
     result = autonomous_state()
     result["started"] = True
+    result["supervision"] = supervision
     result["message"] = state_message(result["execution_state"], configured=True)
     return result
+
+
+@router.post("/supervise")
+def supervise_autonomy(payload: AutonomousSuperviseIn) -> dict:
+    return supervise_autonomous_bots(bot_id=payload.bot_id, force=payload.force)
 
 
 @router.post("/pause")

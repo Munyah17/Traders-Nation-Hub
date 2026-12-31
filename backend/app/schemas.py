@@ -42,10 +42,13 @@ class BotIn(BaseModel):
     strategy_mode: str = "adaptive"
     holding_horizon: str | None = None
     ai_enabled: bool = True
+    autonomy_level: str = "guarded-autonomous"
     max_risk_percent: float = 0.5
     max_daily_loss_percent: float = 2.0
     max_drawdown_percent: float = 6.0
     float_shield_percent: float = 1.5
+    atr_stop_mult: float = 0.0
+    atr_target_mult: float = 0.0
     micro_scalp_ack: bool = False
     max_positions: int = 2
     max_spread_points: int = 350
@@ -66,10 +69,13 @@ class BotPatch(BaseModel):
     holding_horizon: str | None = None
     status: str | None = None
     ai_enabled: bool | None = None
+    autonomy_level: str | None = None
     max_risk_percent: float | None = None
     max_daily_loss_percent: float | None = None
     max_drawdown_percent: float | None = None
     float_shield_percent: float | None = None
+    atr_stop_mult: float | None = None
+    atr_target_mult: float | None = None
     micro_scalp_ack: bool | None = None
     max_positions: int | None = None
     max_spread_points: int | None = None

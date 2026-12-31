@@ -13,6 +13,7 @@ from .db import init_db, rows
 from .routers import accounts, ai, analytics, autonomy, backtests, bots, broker_audit, charts, chat, event_trading, mt5, risk, trades, trading, training
 from .routers.analytics import collect_equity_snapshots
 from .services.ai_outcomes import evaluate_pending_outcomes
+from .services.autonomous_supervisor import supervise_autonomous_bots
 from .services.scalp_shadow import maintain_scalp_shadow
 from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
@@ -35,16 +36,32 @@ app = FastAPI(title="Money More MT5 Control Plane", version=APP_VERSION)
 collector_task: asyncio.Task | None = None
 event_monitor_task: asyncio.Task | None = None
 outcome_task: asyncio.Task | None = None
+autonomy_task: asyncio.Task | None = None
+shadow_task: asyncio.Task | None = None
+
+
+async def scalp_shadow_loop(interval_seconds: int = 60) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(maintain_scalp_shadow)
+        except Exception:
+            pass
+        await asyncio.sleep(interval_seconds)
+
+
+async def autonomy_supervisor_loop(interval_seconds: int = 30) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(supervise_autonomous_bots)
+        except Exception:
+            pass
+        await asyncio.sleep(interval_seconds)
 
 
 async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
     while True:
         try:
             await asyncio.to_thread(evaluate_pending_outcomes)
-        except Exception:
-            pass
-        try:
-            await asyncio.to_thread(maintain_scalp_shadow)
         except Exception:
             pass
         try:
@@ -59,7 +76,7 @@ async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
-    global collector_task, event_monitor_task, outcome_task
+    global collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task
     init_db()
     for bot in rows("SELECT * FROM bots"):
         try:
@@ -69,11 +86,13 @@ async def startup() -> None:
     collector_task = asyncio.create_task(collect_equity_snapshots())
     event_monitor_task = asyncio.create_task(monitor_volatile_events())
     outcome_task = asyncio.create_task(evaluate_outcomes_loop())
+    autonomy_task = asyncio.create_task(autonomy_supervisor_loop())
+    shadow_task = asyncio.create_task(scalp_shadow_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    tasks = [task for task in (collector_task, event_monitor_task, outcome_task) if task]
+    tasks = [task for task in (collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task) if task]
     for task in tasks:
         task.cancel()
     for task in tasks:

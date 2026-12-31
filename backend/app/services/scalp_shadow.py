@@ -7,6 +7,7 @@ written as executable trade instructions and must not bypass normal EA gates.
 
 import json
 import subprocess
+import threading
 from pathlib import Path
 
 import joblib
@@ -245,7 +246,19 @@ def refresh_recent_mt5_bars(symbol: str, timeframe: str) -> dict:
     return {"attempted": True, "ok": completed.returncode == 0, "output": output}
 
 
+MAINTAIN_LOCK = threading.Lock()
+
+
 def maintain_scalp_shadow() -> dict:
+    if not MAINTAIN_LOCK.acquire(blocking=False):
+        return {"ok": True, "recorded": False, "skipped": "maintenance already running"}
+    try:
+        return maintain_scalp_shadow_unlocked()
+    finally:
+        MAINTAIN_LOCK.release()
+
+
+def maintain_scalp_shadow_unlocked() -> dict:
     try:
         model_path = latest_scalp_model_path()
     except Exception as exc:

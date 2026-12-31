@@ -33,6 +33,13 @@ const MODEL_REVIEW_ACTIONS = {
   retire: 'Retire artifact',
   'reset-to-challenger': 'Reset to challenger',
 }
+const AUTONOMY_LEVEL_ALIASES = {
+  'manual-guarded': 'analysis-only',
+  'guarded-autonomous': 'full-autonomous',
+  'ml-gated-autonomous': 'guided-autonomous',
+}
+const normalizeAutonomyLevel = (value) =>
+  AUTONOMY_LEVEL_ALIASES[String(value || '').toLowerCase()] || String(value || 'full-autonomous').toLowerCase()
 
 const emptyBot = {
   account_id: '',
@@ -40,6 +47,9 @@ const emptyBot = {
   symbols: 'XAUUSD, Volatility 75 Index',
   timeframe: 'M15',
   strategy_mode: 'adaptive',
+  autonomy_level: 'guided-autonomous',
+  atr_stop_mult: 0,
+  atr_target_mult: 0,
   max_risk_percent: 0.5,
   max_daily_loss_percent: 2,
   max_drawdown_percent: 6,
@@ -1092,6 +1102,7 @@ function App() {
     commission_per_lot: 7.0,
     risk_per_trade_currency: 1.0,
     holdout_bars: 0,
+    use_bot_execution_config: true,
   })
   const [portfolioCapsForm, setPortfolioCapsForm] = useState({ stop_risk_cap_percent: 3, max_same_direction_usd_positions: 2, margin_utilization_warn_percent: 30 })
   const [backtestForm, setBacktestForm] = useState({
@@ -1706,6 +1717,8 @@ function App() {
         max_daily_loss_percent: Number(botForm.max_daily_loss_percent),
         max_drawdown_percent: Number(botForm.max_drawdown_percent),
         float_shield_percent: Number(botForm.float_shield_percent),
+        atr_stop_mult: Number(botForm.atr_stop_mult),
+        atr_target_mult: Number(botForm.atr_target_mult),
         micro_scalp_ack: Boolean(botForm.micro_scalp_ack),
         max_positions: Number(botForm.max_positions),
         max_spread_points: Number(botForm.max_spread_points),
@@ -1796,6 +1809,7 @@ function App() {
       commission_per_lot: Number(scalpTrainForm.commission_per_lot),
       risk_per_trade_currency: Number(scalpTrainForm.risk_per_trade_currency),
       holdout_bars: Number(scalpTrainForm.holdout_bars),
+      use_bot_execution_config: Boolean(scalpTrainForm.use_bot_execution_config),
     }), 'Cost-aware scalp training started.')
   }
 
@@ -2409,6 +2423,8 @@ function App() {
                       ))}
                       <div className="metric-strip" role="group" aria-label="Bot risk limits">
                         <span>Risk <strong>{bot.max_risk_percent}%</strong></span>
+                        <span>Autonomy <strong>{bot.autonomy_level || 'full-autonomous'}</strong></span>
+                        <span>ATR stop/target <strong>{bot.effective_atr_stop_mult || '—'}× / {bot.effective_atr_target_mult || '—'}×</strong></span>
                         <span>Daily loss <strong>{bot.max_daily_loss_percent}%</strong></span>
                         <span>Positions <strong>{bot.max_positions}</strong></span>
                         <span>Max hold <strong>{formatHoldHours(bot.max_position_hold_hours ?? 4320)}</strong></span>
@@ -2475,6 +2491,13 @@ function App() {
               </div>
               <div className="form-row form-row-single">
                 <Field label="Strategy Mode" className="field-hint-aside" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period. Micro-scalp is the small-account guerrilla mode: tight ATR stops, fast targets, forced time exits, cost-aware spread gates — and it permits risk levels that can destroy a small account in a handful of losses."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option><option value="micro-scalp">Micro-scalp (small accounts)</option></select></Field>
+              </div>
+              <div className="form-row form-row-single">
+                <Field label="Autonomy Level" hint="A graduated trust ladder. Analysis only computes and records the ML signal without trading. Analysis & signal adds an advisory direction filter on the EA's own setups when fresh validated analysis exists. Semi-autonomous gates entries on validated ML evidence at half the configured risk. Guided autonomy fully gates entries on the shadow-champion artifact. Full autonomy lets the EA trade its own deterministic analysis inside the hard risk limits."><select name="autonomy-level" autoComplete="off" value={normalizeAutonomyLevel(botForm.autonomy_level)} onChange={(e) => setBotForm({ ...botForm, autonomy_level: e.target.value })}><option value="analysis-only">Analysis only (no entries)</option><option value="analysis-signal">Analysis &amp; signal (advisory filter)</option><option value="semi-autonomous">Semi-autonomous (gated, 50% risk)</option><option value="guided-autonomous">Guided autonomy (fully ML-gated)</option><option value="full-autonomous">Full autonomy (deterministic EA)</option></select></Field>
+              </div>
+              <div className="form-row">
+                <Field label="Stop ATR ×" hint="0 uses the strategy-mode default: 2.2 for standard modes or 0.7 for micro-scalp."><input name="atr-stop-mult" type="number" step="0.1" min="0" max="5" inputMode="decimal" autoComplete="off" value={botForm.atr_stop_mult} onChange={(e) => setBotForm({ ...botForm, atr_stop_mult: e.target.value })} /></Field>
+                <Field label="Target ATR ×" hint="0 uses the strategy-mode default: 3.2 for standard modes or 0.8 for micro-scalp."><input name="atr-target-mult" type="number" step="0.1" min="0" max="5" inputMode="decimal" autoComplete="off" value={botForm.atr_target_mult} onChange={(e) => setBotForm({ ...botForm, atr_target_mult: e.target.value })} /></Field>
               </div>
               <div className="form-row">
                 <Field label="Risk per Trade %" hint={botForm.strategy_mode === 'micro-scalp' ? 'Micro-scalp permits up to 30% per trade. That is the point of the mode — and the danger.' : 'Hard ceiling 5% outside micro-scalp mode.'}><input name="risk-per-trade" type="number" step="0.1" min="0.1" max={botForm.strategy_mode === 'micro-scalp' ? '30' : '5'} inputMode="decimal" autoComplete="off" value={botForm.max_risk_percent} onChange={(e) => setBotForm({ ...botForm, max_risk_percent: e.target.value })} /></Field>
@@ -3181,6 +3204,10 @@ function App() {
                     <Field label="Holdout bars" hint="Reserved final bars for a frozen-model holdout; use 0 only for exploratory scans."><input type="number" step="500" min="0" max="50000" value={scalpTrainForm.holdout_bars} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, holdout_bars: e.target.value })} /></Field>
                     <Field label="Commission / lot round trip" hint="Use observed broker commission only. If unknown, keep a conservative nonzero estimate and treat the result as unproven."><input type="number" step="0.5" min="0" value={scalpTrainForm.commission_per_lot} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, commission_per_lot: e.target.value })} /></Field>
                   </div>
+                  <label className="ack-row training-contract-row">
+                    <input type="checkbox" checked={Boolean(scalpTrainForm.use_bot_execution_config)} onChange={(e) => setScalpTrainForm({ ...scalpTrainForm, use_bot_execution_config: e.target.checked })} />
+                    <span>Use the matching bot's exact execution contract: effective ATR stop/target, timeframe, mode, spread gate, hold cap, and current control-file lineage. Required for artifacts intended to gate autonomous entries.</span>
+                  </label>
                   <div className="button-row">
                     <button type="button" className="primary" onClick={startScalpTraining} disabled={busy === 'scalp-train'}>{busy === 'scalp-train' ? 'Starting…' : 'Start Scalp Training'}</button>
                     <button type="button" onClick={refreshScalpShadow} disabled={busy === 'scalp-shadow'}>{busy === 'scalp-shadow' ? 'Recording…' : 'Refresh Shadow Inference'}</button>

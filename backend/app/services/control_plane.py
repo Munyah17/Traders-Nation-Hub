@@ -10,6 +10,61 @@ from ..db import get_setting, row, set_setting
 
 CONTROL_VERSION_KEY = "control_version_seq"
 EA_STALE_AFTER_SECONDS = 90
+# Canonical autonomy ladder, least-to-most trading authority:
+#   analysis-only     -> compute/record the ML signal but never enter
+#   analysis-signal   -> EA trades its own setups; a fresh validated signal
+#                        restricts direction, stale/missing analysis is advisory
+#   semi-autonomous   -> full ML artifact gate, entries capped at 50% risk
+#   guided-autonomous -> full ML artifact gate at configured risk
+#   full-autonomous   -> deterministic EA analysis alone inside hard limits
+AUTONOMY_LEVELS = {
+    "analysis-only", "analysis-signal", "semi-autonomous",
+    "guided-autonomous", "full-autonomous",
+    # legacy values stored by older installs; accepted and normalized
+    "manual-guarded", "guarded-autonomous", "ml-gated-autonomous",
+}
+AUTONOMY_LEVEL_ALIASES = {
+    "manual-guarded": "analysis-only",
+    "guarded-autonomous": "full-autonomous",
+    "ml-gated-autonomous": "guided-autonomous",
+}
+DEFAULT_TREND_ATR_STOP_MULT = 2.2
+DEFAULT_TREND_ATR_TARGET_MULT = 3.2
+DEFAULT_MICRO_SCALP_ATR_STOP_MULT = 0.7
+DEFAULT_MICRO_SCALP_ATR_TARGET_MULT = 0.8
+
+
+def optional_positive_float(value) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def effective_atr_multipliers(bot: dict) -> tuple[float, float]:
+    """Resolve the exact entry barrier multipliers the control plane writes to the EA.
+
+    Zero/empty bot fields mean the mode defaults. Once resolved here the values are
+    explicit control-file inputs, so training and shadow artifacts can use the same
+    execution contract instead of guessing hidden EA input state.
+    """
+    mode = str(bot.get("strategy_mode") or "adaptive").lower()
+    if mode == "micro-scalp":
+        default_stop = DEFAULT_MICRO_SCALP_ATR_STOP_MULT
+        default_target = DEFAULT_MICRO_SCALP_ATR_TARGET_MULT
+    else:
+        default_stop = DEFAULT_TREND_ATR_STOP_MULT
+        default_target = DEFAULT_TREND_ATR_TARGET_MULT
+    stop = optional_positive_float(bot.get("atr_stop_mult")) or default_stop
+    target = optional_positive_float(bot.get("atr_target_mult")) or default_target
+    return round(stop, 4), round(target, 4)
+
+
+def normalize_autonomy_level(value: str | None) -> str:
+    text = str(value or "full-autonomous").strip().lower()
+    text = AUTONOMY_LEVEL_ALIASES.get(text, text)
+    return text if text in AUTONOMY_LEVELS else "full-autonomous"
 
 
 def files_root() -> Path:
@@ -79,6 +134,10 @@ def write_control_file(
     daily_loss_percent: float | None = None,
     drawdown_percent: float | None = None,
     float_shield_percent: float | None = None,
+    atr_stop_mult: float | None = None,
+    atr_target_mult: float | None = None,
+    autonomy_level: str | None = None,
+    analysis_fields: dict | None = None,
     event_fields: dict | None = None,
     name: str = CONTROL_FILE_NAME,
     root: Path | None = None,
@@ -111,6 +170,19 @@ def write_control_file(
         values.append(("timeframe", timeframe.upper()))
     if strategy_mode:
         values.append(("strategy_mode", strategy_mode.lower()))
+    if atr_stop_mult is not None:
+        values.append(("atr_stop_mult", f"{max(0.05, min(5.0, atr_stop_mult)):.4f}"))
+    if atr_target_mult is not None:
+        values.append(("atr_target_mult", f"{max(0.05, min(5.0, atr_target_mult)):.4f}"))
+    if autonomy_level:
+        values.append(("autonomy_level", normalize_autonomy_level(autonomy_level)))
+    if analysis_fields:
+        for key in (
+            "analysis_epoch", "analysis_bar_epoch", "analysis_valid_until_epoch",
+            "analysis_signal", "analysis_confidence", "analysis_reason",
+        ):
+            if key in analysis_fields and analysis_fields[key] not in (None, ""):
+                values.append((key, str(analysis_fields[key]).replace(",", " ").replace("\n", " ")[:120]))
     if daily_loss_percent is not None:
         values.append(("daily_loss_percent", f"{max(0.0, min(100.0, daily_loss_percent)):.2f}"))
     if drawdown_percent is not None:
@@ -178,6 +250,7 @@ def write_bot_control(
     risk_multiplier: float = 1.0,
     news_block: bool = False,
     ai_bias: str = "neutral",
+    analysis_fields: dict | None = None,
 ) -> Path:
     try:
         symbols = json.loads(bot.get("symbols") or "[]")
@@ -186,6 +259,7 @@ def write_bot_control(
     risk_percent = bot.get("max_risk_percent")
     max_spread = bot.get("max_spread_points")
     max_hold_hours = bot.get("max_position_hold_hours")
+    atr_stop_mult, atr_target_mult = effective_atr_multipliers(bot)
     from .event_trading import build_event_control
 
     event_fields = build_event_control(bot)
@@ -205,6 +279,10 @@ def write_bot_control(
         daily_loss_percent=float(bot["max_daily_loss_percent"]) if bot.get("max_daily_loss_percent") is not None else None,
         drawdown_percent=float(bot["max_drawdown_percent"]) if bot.get("max_drawdown_percent") is not None else None,
         float_shield_percent=float(bot["float_shield_percent"]) if bot.get("float_shield_percent") is not None else None,
+        atr_stop_mult=atr_stop_mult,
+        atr_target_mult=atr_target_mult,
+        autonomy_level=bot.get("autonomy_level"),
+        analysis_fields=analysis_fields,
         event_fields=event_fields,
         name=bot.get("control_file") or CONTROL_FILE_NAME,
         root=bot_files_root(bot),
@@ -215,6 +293,17 @@ def control_bool(value: str | None, default: bool = False) -> bool:
     if value is None:
         return default
     return value.lower() in {"1", "true", "yes", "on"}
+
+
+def analysis_fields_from_control(existing: dict) -> dict:
+    return {
+        key: existing[key]
+        for key in (
+            "analysis_epoch", "analysis_bar_epoch", "analysis_valid_until_epoch",
+            "analysis_signal", "analysis_confidence", "analysis_reason",
+        )
+        if existing.get(key) not in (None, "")
+    }
 
 
 def write_bot_control_preserving(bot: dict) -> Path:
@@ -232,6 +321,7 @@ def write_bot_control_preserving(bot: dict) -> Path:
         risk_multiplier=max(0.0, min(1.0, risk_multiplier if existing else (0.0 if halted_by_default else 1.0))),
         news_block=control_bool(existing.get("news_block"), False),
         ai_bias=existing.get("ai_bias") or ("blocked" if halted_by_default else "neutral"),
+        analysis_fields=analysis_fields_from_control(existing),
     )
 
 

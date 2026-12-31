@@ -1,3 +1,4 @@
+import hashlib
 import json
 import re
 import statistics
@@ -11,6 +12,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from ..db import execute, row, rows
+from ..services.control_plane import CONTROL_FILE_NAME, bot_files_root, control_path, effective_atr_multipliers, normalize_autonomy_level
 from ..services.knowledge_base import ingest_file_material, ingest_link_material, ingest_text_material, knowledge_summary, list_knowledge_items
 from ..services.market_data import DATA_SOURCE_CATALOG, calendar_coverage, dataset_coverage, ingest_training_pack, macro_coverage, normalize_symbol_for_storage
 from ..services.model_governance import (
@@ -96,6 +98,7 @@ class ScalpTrainRequest(BaseModel):
     min_train: int = Field(default=1500, ge=300)
     test_size: int = Field(default=500, ge=100)
     holdout_bars: int = Field(default=0, ge=0, le=50000)
+    use_bot_execution_config: bool = False
 
 
 class PredictRequest(BaseModel):
@@ -504,6 +507,7 @@ def write_scalp_shadow_artifact(
     feature_columns: list[str],
     barriers: DynamicBarrierSpec,
     cost: ScalpCostModel,
+    execution_contract: dict | None = None,
 ) -> tuple[str, dict]:
     final_models = fit_final_scalp_models_v2(frame, feature_columns, barriers=barriers, cost=cost)
     validation_edge = scalp_validation_edge(result)
@@ -528,6 +532,7 @@ def write_scalp_shadow_artifact(
         "model": scalp_model_spec(),
         "include_macro": payload.include_macro,
         "include_calendar": payload.include_calendar,
+        "bot_execution_contract": execution_contract or {},
         "barriers": {
             "barrier_type": "dynamic_atr",
             "stop_atr_mult": barriers.stop_atr_mult,
@@ -573,14 +578,113 @@ def write_scalp_shadow_artifact(
         "validation_edge": validation_edge,
         "consensus_abstention_thresholds": consensus,
         "execution_mode": "shadow_only",
+        "bot_id": (execution_contract or {}).get("bot_id"),
+        "control_version": (execution_contract or {}).get("control_version"),
     }
     return str(artifact_path), summary
+
+
+def resolve_scalp_bot_execution_contract(payload: ScalpTrainRequest) -> dict:
+    """Resolve the exact deterministic bot/EA entry contract used for artifact lineage.
+
+    The bot stores zero multipliers as "use mode default". Resolution makes the
+    effective numbers explicit before labels and governance metadata are created, so
+    a shadow artifact is tied to the same barrier configuration the control plane
+    writes to the EA.
+    """
+    requested_symbol = normalize_symbol_for_storage(payload.symbol)
+    candidates = []
+    for bot in rows("SELECT * FROM bots ORDER BY id"):
+        try:
+            symbols = json.loads(bot.get("symbols") or "[]")
+        except ValueError:
+            symbols = []
+        if requested_symbol in symbols or str(payload.symbol).strip() in symbols:
+            candidates.append(bot)
+    if not candidates:
+        raise RuntimeError(f"no configured bot trades {requested_symbol}; create/select a bot before using bot execution configuration")
+    running = [bot for bot in candidates if bot.get("status") == "running"]
+    if len(running) == 1:
+        bot = running[0]
+    elif len(candidates) == 1:
+        bot = candidates[0]
+    else:
+        choices = ", ".join(f"#{item['id']} {item['name']} ({item.get('status') or 'unknown'})" for item in candidates[:6])
+        raise RuntimeError(f"multiple bots trade {requested_symbol}; ambiguous execution contract: {choices}")
+
+    bot_timeframe = str(bot.get("timeframe") or "").upper()
+    if bot_timeframe and bot_timeframe != payload.timeframe.upper():
+        raise RuntimeError(
+            f"bot #{bot['id']} executes on {bot_timeframe}, not {payload.timeframe.upper()}; train a native-timeframe artifact or change the bot contract deliberately"
+        )
+
+    stop_mult, target_mult = effective_atr_multipliers(bot)
+    payload.stop_atr_mult = stop_mult
+    payload.target_atr_mult = target_mult
+    minutes = max(1, timeframe_minutes(payload.timeframe))
+    hold_hours = max(1, int(bot.get("max_position_hold_hours") or 4320))
+    bot_capacity_bars = max(1, int((hold_hours * 60) // minutes))
+    payload.max_bars = min(int(payload.max_bars), bot_capacity_bars)
+
+    point_row = row(
+        """
+        SELECT point_size,spread_price,spread_points FROM market_bars
+        WHERE source=? AND symbol=? AND timeframe=? AND point_size IS NOT NULL AND point_size>0
+        ORDER BY timestamp DESC LIMIT 1
+        """,
+        (payload.source, requested_symbol, payload.timeframe.upper()),
+    )
+    spread_resolution = "manual"
+    max_spread_points = int(bot.get("max_spread_points") or 0)
+    if point_row and max_spread_points > 0:
+        point_size = float(point_row.get("point_size") or 0)
+        if point_size > 0:
+            payload.spread = max_spread_points * point_size
+            spread_resolution = "bot_max_spread_points_x_latest_point_size"
+
+    control_name = bot.get("control_file") or CONTROL_FILE_NAME
+    control_target = control_path(control_name, bot_files_root(bot))
+    control_sha256 = ""
+    control_version = 0
+    control_file_exists = control_target.is_file()
+    if control_file_exists:
+        try:
+            content = control_target.read_text(encoding="ascii", errors="ignore")
+            control_sha256 = hashlib.sha256(content.encode("utf-8")).hexdigest()
+            match = re.search(r"(?m)^control_version,(\d+)", content)
+            control_version = int(match.group(1)) if match else 0
+        except OSError:
+            control_file_exists = False
+
+    return {
+        "bot_id": int(bot["id"]),
+        "bot_name": bot.get("name") or "",
+        "bot_status": bot.get("status") or "",
+        "account_id": bot.get("account_id"),
+        "symbol": requested_symbol,
+        "timeframe": payload.timeframe.upper(),
+        "strategy_mode": (bot.get("strategy_mode") or "adaptive").lower(),
+        "autonomy_level": normalize_autonomy_level(bot.get("autonomy_level")),
+        "atr_stop_mult": stop_mult,
+        "atr_target_mult": target_mult,
+        "max_bars": int(payload.max_bars),
+        "bot_max_position_hold_hours": hold_hours,
+        "bot_max_spread_points": max_spread_points,
+        "fallback_spread_price": float(payload.spread),
+        "fallback_spread_resolution": spread_resolution,
+        "control_file": control_name,
+        "control_file_exists": control_file_exists,
+        "control_version": control_version,
+        "control_sha256": control_sha256,
+        "resolved_at": now_iso(),
+    }
 
 
 def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
     update_job(job_id, status="running")
     execute("UPDATE training_runs SET status=? WHERE job_id=?", ("running", job_id))
     try:
+        execution_contract = resolve_scalp_bot_execution_contract(payload) if payload.use_bot_execution_config else {}
         frame, feature_columns = build_feature_frame(
             symbol=normalize_symbol_for_storage(payload.symbol),
             timeframe=payload.timeframe.upper(),
@@ -619,6 +723,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             test_size=payload.test_size,
             stress_spread=payload.spread_stress or None,
         )
+        result["bot_execution_contract"] = execution_contract
         if holdout_bars:
             frozen_models = fit_final_scalp_models_v2(validation_frame, feature_columns, barriers=barriers, cost=cost)
             result["holdout"] = evaluate_scalp_models_v2(
@@ -638,7 +743,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
             artifact_frame = validation_frame if holdout_bars else frame
             model_path, artifact_summary = write_scalp_shadow_artifact(
                 payload=payload, result=result, frame=artifact_frame, feature_columns=feature_columns,
-                barriers=barriers, cost=cost,
+                barriers=barriers, cost=cost, execution_contract=execution_contract,
             )
             result["shadow_artifact"] = artifact_summary
         except Exception as exc:
@@ -679,6 +784,7 @@ def run_scalp_train_job(job_id: str, payload: ScalpTrainRequest) -> None:
                     "target_atr_mult": payload.target_atr_mult,
                     "entry_timing": barriers.entry_timing,
                     "barrier_type": "dynamic_atr_decision_bar",
+                    "bot_execution_contract": execution_contract,
                     "holdout_bars": holdout_bars,
                     "validation_rows_before_holdout": len(validation_frame),
                     "validation_window": {

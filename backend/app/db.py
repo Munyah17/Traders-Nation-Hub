@@ -36,11 +36,13 @@ CREATE TABLE IF NOT EXISTS bots (
     strategy_mode TEXT NOT NULL DEFAULT 'adaptive',
     status TEXT NOT NULL DEFAULT 'stopped',
     ai_enabled INTEGER NOT NULL DEFAULT 1,
-    autonomy_level TEXT NOT NULL DEFAULT 'guarded-autonomous',
+    autonomy_level TEXT NOT NULL DEFAULT 'full-autonomous',
     max_risk_percent REAL NOT NULL DEFAULT 0.5,
     max_daily_loss_percent REAL NOT NULL DEFAULT 2.0,
     max_drawdown_percent REAL NOT NULL DEFAULT 6.0,
     float_shield_percent REAL NOT NULL DEFAULT 1.5,
+    atr_stop_mult REAL NOT NULL DEFAULT 0,
+    atr_target_mult REAL NOT NULL DEFAULT 0,
     micro_scalp_ack INTEGER NOT NULL DEFAULT 0,
     max_positions INTEGER NOT NULL DEFAULT 2,
     max_spread_points INTEGER NOT NULL DEFAULT 350,
@@ -147,6 +149,83 @@ CREATE TABLE IF NOT EXISTS market_bars (
 
 CREATE INDEX IF NOT EXISTS idx_market_bars_lookup
     ON market_bars(source,symbol,timeframe,timestamp);
+
+CREATE TABLE IF NOT EXISTS symbol_sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    export_batch TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'mt5',
+    symbol TEXT NOT NULL,
+    source_symbol TEXT NOT NULL DEFAULT '',
+    day_of_week INTEGER NOT NULL,
+    session_index INTEGER NOT NULL,
+    session_type TEXT NOT NULL,
+    start_seconds INTEGER NOT NULL,
+    end_seconds INTEGER NOT NULL,
+    broker_server TEXT NOT NULL DEFAULT '',
+    broker_company TEXT NOT NULL DEFAULT '',
+    account_login INTEGER NOT NULL DEFAULT 0,
+    server_timezone_model TEXT NOT NULL DEFAULT '',
+    exported_at_server TEXT NOT NULL DEFAULT '',
+    raw TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(export_batch,source,symbol,broker_server,account_login,day_of_week,session_index,session_type)
+);
+
+CREATE INDEX IF NOT EXISTS idx_symbol_sessions_lookup
+    ON symbol_sessions(source,symbol,broker_server,account_login,created_at);
+
+CREATE TABLE IF NOT EXISTS tester_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    fingerprint TEXT NOT NULL UNIQUE,
+    report_path TEXT NOT NULL,
+    report_name TEXT NOT NULL DEFAULT '',
+    symbol TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL DEFAULT '',
+    date_from TEXT NOT NULL DEFAULT '',
+    date_to TEXT NOT NULL DEFAULT '',
+    model INTEGER,
+    deposit REAL,
+    currency TEXT NOT NULL DEFAULT '',
+    leverage TEXT NOT NULL DEFAULT '',
+    input_hash TEXT NOT NULL DEFAULT '',
+    telemetry_path TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '{}',
+    metadata TEXT NOT NULL DEFAULT '{}',
+    imported_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_tester_runs_imported
+    ON tester_runs(imported_at);
+
+CREATE TABLE IF NOT EXISTS tester_round_trips (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id INTEGER NOT NULL REFERENCES tester_runs(id) ON DELETE CASCADE,
+    sequence INTEGER NOT NULL,
+    symbol TEXT NOT NULL DEFAULT '',
+    direction TEXT NOT NULL DEFAULT '',
+    volume REAL NOT NULL DEFAULT 0,
+    open_time TEXT NOT NULL DEFAULT '',
+    close_time TEXT NOT NULL DEFAULT '',
+    open_price REAL,
+    close_price REAL,
+    profit REAL NOT NULL DEFAULT 0,
+    commission REAL NOT NULL DEFAULT 0,
+    swap REAL NOT NULL DEFAULT 0,
+    entry_deal INTEGER NOT NULL DEFAULT 0,
+    exit_deal INTEGER NOT NULL DEFAULT 0,
+    entry_order INTEGER NOT NULL DEFAULT 0,
+    exit_order INTEGER NOT NULL DEFAULT 0,
+    entry_comment TEXT NOT NULL DEFAULT '',
+    exit_comment TEXT NOT NULL DEFAULT '',
+    duration_minutes REAL,
+    pairing_method TEXT NOT NULL DEFAULT 'report-fifo',
+    payload TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(run_id,entry_deal,exit_deal)
+);
+
+CREATE INDEX IF NOT EXISTS idx_tester_round_trips_run
+    ON tester_round_trips(run_id,symbol,close_time);
 
 CREATE TABLE IF NOT EXISTS macro_series (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -640,7 +719,11 @@ def init_db() -> None:
         if "float_shield_percent" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN float_shield_percent REAL NOT NULL DEFAULT 1.5")
         if "autonomy_level" not in bot_columns:
-            conn.execute("ALTER TABLE bots ADD COLUMN autonomy_level TEXT NOT NULL DEFAULT 'guarded-autonomous'")
+            conn.execute("ALTER TABLE bots ADD COLUMN autonomy_level TEXT NOT NULL DEFAULT 'full-autonomous'")
+        if "atr_stop_mult" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN atr_stop_mult REAL NOT NULL DEFAULT 0")
+        if "atr_target_mult" not in bot_columns:
+            conn.execute("ALTER TABLE bots ADD COLUMN atr_target_mult REAL NOT NULL DEFAULT 0")
         if "micro_scalp_ack" not in bot_columns:
             conn.execute("ALTER TABLE bots ADD COLUMN micro_scalp_ack INTEGER NOT NULL DEFAULT 0")
         audit_columns = {row[1] for row in conn.execute("PRAGMA table_info(broker_audit_runs)")}

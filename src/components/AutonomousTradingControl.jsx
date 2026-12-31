@@ -86,6 +86,8 @@ export default function AutonomousTradingControl({ autonomy, bots, accounts, bus
 
       <div className="metric-strip autonomy-metrics" role="group" aria-label="Autonomous execution status details">
         <span>Environment <strong>{environment}</strong></span>
+        <span>Autonomy <strong>{selectedBot?.autonomy_level || 'full-autonomous'}</strong></span>
+        <span>ATR stop/target <strong>{selectedBot?.effective_atr_stop_mult || '—'}× / {selectedBot?.effective_atr_target_mult || '—'}×</strong></span>
         <span>Control file <strong>{controlFileLabel}</strong></span>
         <span>EA bridge <strong>{eaBridgeLabel}</strong></span>
         <span>Kill switch <strong>{killSwitchLabel}</strong></span>
@@ -105,6 +107,7 @@ export default function AutonomousTradingControl({ autonomy, bots, accounts, bus
         <li>Start writes <code>enabled=1</code> to the selected bot control file and records the setting in the backend.</li>
         <li>Pause writes <code>enabled=0</code>; new entries stop while break-even, trailing, time-exit, and catastrophic protections keep managing open positions.</li>
         <li>The EA still enforces spread, position-count, daily-loss, drawdown, float-shield, and maximum-holding limits. No validation claim is implied.</li>
+        <li>Autonomy is a graduated ladder per bot: analysis only records signals without trading; analysis &amp; signal adds an advisory direction filter; semi-autonomous gates entries on validated ML evidence at half risk; guided autonomy fully gates entries on the shadow-champion artifact; full autonomy trades the EA's deterministic analysis inside hard limits.</li>
       </ul>
     </section>
   )

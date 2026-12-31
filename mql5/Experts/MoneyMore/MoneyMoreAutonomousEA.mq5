@@ -132,6 +132,14 @@ struct MMControl
    string   timeframe;
    string   strategy_mode;
    double   risk_percent;
+   double   atr_stop_mult;
+   double   atr_target_mult;
+   string   autonomy_level;
+   long     analysis_epoch;
+   long     analysis_bar_epoch;
+   long     analysis_valid_until_epoch;
+   string   analysis_signal;
+   double   analysis_confidence;
    int      max_spread_points;
    int      max_position_hold_hours;
    double   daily_loss_percent;
@@ -230,6 +238,14 @@ void ResetControl(MMControl &control)
    control.timeframe       = "";
    control.strategy_mode    = "";
    control.risk_percent    = -1.0;
+   control.atr_stop_mult   = -1.0;
+   control.atr_target_mult = -1.0;
+   control.autonomy_level  = "full-autonomous";
+   control.analysis_epoch = 0;
+   control.analysis_bar_epoch = 0;
+   control.analysis_valid_until_epoch = 0;
+   control.analysis_signal = "";
+   control.analysis_confidence = 0.0;
    control.max_spread_points = -1;
    control.max_position_hold_hours = -1;
    control.daily_loss_percent   = -1.0;
@@ -515,6 +531,22 @@ void ApplyControlPair(MMControl &control, const string key, const string value)
       control.strategy_mode = value;
    else if(key == "risk_percent")
       control.risk_percent = MathMax(0.0, MathMin(30.0, StringToDouble(value)));
+   else if(key == "atr_stop_mult")
+      control.atr_stop_mult = MathMax(0.05, MathMin(5.0, StringToDouble(value)));
+   else if(key == "atr_target_mult")
+      control.atr_target_mult = MathMax(0.05, MathMin(5.0, StringToDouble(value)));
+   else if(key == "autonomy_level")
+      control.autonomy_level = value;
+   else if(key == "analysis_epoch")
+      control.analysis_epoch = StringToInteger(value);
+   else if(key == "analysis_bar_epoch")
+      control.analysis_bar_epoch = StringToInteger(value);
+   else if(key == "analysis_valid_until_epoch")
+      control.analysis_valid_until_epoch = StringToInteger(value);
+   else if(key == "analysis_signal")
+      control.analysis_signal = value;
+   else if(key == "analysis_confidence")
+      control.analysis_confidence = MathMax(0.0, MathMin(1.0, StringToDouble(value)));
    else if(key == "daily_loss_percent")
       control.daily_loss_percent = MathMax(0.0, MathMin(100.0, StringToDouble(value)));
    else if(key == "drawdown_percent")
@@ -700,6 +732,22 @@ double EffectiveRiskPercent(const MMControl &control)
    if(EventPhase(control) == 2 && control.event_risk_percent > 0.0)
       risk = MathMin(risk, control.event_risk_percent);
    return risk;
+  }
+
+//+------------------------------------------------------------------+
+double EffectiveAtrStopMult(const MMControl &control)
+  {
+   bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
+   double fallback = micro_scalp ? InpMicroScalpStopAtr : InpAtrStopMult;
+   return control.atr_stop_mult > 0.0 ? control.atr_stop_mult : fallback;
+  }
+
+//+------------------------------------------------------------------+
+double EffectiveAtrTargetMult(const MMControl &control)
+  {
+   bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
+   double fallback = micro_scalp ? InpMicroScalpTargetAtr : InpAtrTargetMult;
+   return control.atr_target_mult > 0.0 ? control.atr_target_mult : fallback;
   }
 
 //+------------------------------------------------------------------+
@@ -1187,11 +1235,40 @@ bool BiasAllows(const MMControl &control, const int direction)
   }
 
 //+------------------------------------------------------------------+
+bool AutonomyAllowsEntry(const MMControl &control)
+  {
+   //--- blocked tiers: never enter (legacy manual-guarded maps to analysis-only)
+   if(control.autonomy_level == "manual-guarded" || control.autonomy_level == "analysis-only")
+      return false;
+   //--- gated tiers: entries require a fresh validated supervisor analysis
+   //--- (legacy ml-gated-autonomous maps to guided-autonomous); analysis-signal
+   //--- is advisory and full/guarded-autonomous needs no gate
+   if(control.autonomy_level != "ml-gated-autonomous" &&
+      control.autonomy_level != "guided-autonomous" &&
+      control.autonomy_level != "semi-autonomous")
+      return true;
+   long utc_now = (long)g_clock.UtcNow();
+   if(control.analysis_valid_until_epoch <= 0 || utc_now > control.analysis_valid_until_epoch)
+      return false;
+   if(control.analysis_signal != "long_only" && control.analysis_signal != "short_only")
+      return false;
+   if(control.analysis_signal != control.ai_bias)
+      return false;
+   return control.analysis_confidence > 0.0;
+  }
+
+//+------------------------------------------------------------------+
 bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signal, const MMControl &control)
   {
    if(signal.direction == MM_SIGNAL_NONE || signal.regime_multiplier <= 0.0)
      {
       SetGateStatus(index, signal.reason, signal.reason);
+      return false;
+     }
+   if(!AutonomyAllowsEntry(control))
+     {
+      PrintFormat("[SKIP] %s autonomy level %s has no fresh validated pre-trade analysis", g_symbols[index], control.autonomy_level);
+      SetGateStatus(index, "no fresh autonomous pre-trade analysis", signal.reason);
       return false;
      }
    if(!BiasAllows(control, signal.direction))
@@ -1276,8 +1353,8 @@ bool TryEnter(const int index, const MMSnapshot &snapshot, const MMSignal &signa
    ENUM_ORDER_TYPE type = signal.direction == MM_SIGNAL_BUY ? ORDER_TYPE_BUY : ORDER_TYPE_SELL;
    double entry = type == ORDER_TYPE_BUY ? tick.ask : tick.bid;
    bool micro_scalp = EffectiveStrategyMode(control) == "micro-scalp";
-   double stopDistance  = micro_scalp ? snapshot.atr * InpMicroScalpStopAtr   : snapshot.atr * InpAtrStopMult;
-   double trendTargetDistance = micro_scalp ? snapshot.atr * InpMicroScalpTargetAtr : snapshot.atr * InpAtrTargetMult;
+   double stopDistance  = snapshot.atr * EffectiveAtrStopMult(control);
+   double trendTargetDistance = snapshot.atr * EffectiveAtrTargetMult(control);
    double stop = 0.0;
    double target = 0.0;
 

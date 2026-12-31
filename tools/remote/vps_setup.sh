@@ -68,20 +68,27 @@ WantedBy=multi-user.target
 EOF
 
 # Coexistence: append our site block only if it is not already present.
-# Never overwrite an existing Caddyfile — other sites may live there.
+# Never overwrite an existing Caddyfile — other tenants' sites live there.
+MARK_BEGIN="# --- ${VPS_IP}.nip.io:${APP_PORT} (Money More tunnel) ---"
+MARK_END="# --- end Money More tunnel ---"
+
 if [ ! -f /etc/caddy/Caddyfile ]; then
   cat > /etc/caddy/Caddyfile <<EOF
+${MARK_BEGIN}
 ${VPS_IP}.nip.io:${APP_PORT} {
 	reverse_proxy 127.0.0.1:8000
 }
+${MARK_END}
 EOF
-elif ! grep -q "Money More app tunnel" /etc/caddy/Caddyfile; then
+elif ! grep -q "Money More tunnel" /etc/caddy/Caddyfile; then
+  cp -a /etc/caddy/Caddyfile "/etc/caddy/Caddyfile.bak.$(date +%Y%m%d%H%M%S)"
   cat >> /etc/caddy/Caddyfile <<EOF
 
-# Money More app tunnel endpoint (separate port, reuses same managed cert)
+${MARK_BEGIN}
 ${VPS_IP}.nip.io:${APP_PORT} {
 	reverse_proxy 127.0.0.1:8000
 }
+${MARK_END}
 EOF
 fi
 
@@ -95,8 +102,18 @@ ufw --force enable >/dev/null
 
 systemctl daemon-reload
 systemctl enable --now frps caddy
-# Graceful reload, not restart — keeps existing sites serving.
-systemctl reload caddy 2>/dev/null || systemctl restart caddy
+# Validate before reloading — a bad Caddyfile kills TLS for every tenant.
+if caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1; then
+  systemctl reload caddy 2>/dev/null || systemctl restart caddy
+else
+  latest_bak=$(ls -t /etc/caddy/Caddyfile.bak.* 2>/dev/null | head -1)
+  if [ -n "$latest_bak" ]; then
+    cp -a "$latest_bak" /etc/caddy/Caddyfile
+    echo "ERROR: Caddyfile failed validation; restored $latest_bak and left caddy running." >&2
+  else
+    echo "ERROR: Caddyfile failed validation and no backup exists; caddy left untouched." >&2
+  fi
+fi
 
 echo
 echo "============================================================"

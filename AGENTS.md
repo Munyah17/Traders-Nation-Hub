@@ -184,6 +184,26 @@ This workspace intentionally uses a small curated skill set. Do not bulk-install
 
 Skill invocation budget: for any implementation or debugging task, invoke at most two skills per feature/function unless the user explicitly approves more. Choose the most specific project skills, never load general reference skills “just in case,” and do not invoke any skill for trivial edits where existing project conventions are already clear. If several skills appear relevant, use the two most relevant and ignore the rest.
 
+## Shared VPS (162.35.119.7) Caddyfile rules
+
+Multiple apps coexist behind ONE Caddy process at `/etc/caddy/Caddyfile` on the
+Interserver VPS (LeadOS, eTicket, the :80 catch-all, our tunnel block, future
+tenants). Violating these has caused production outages:
+
+- NEVER overwrite or regenerate the whole file. Read it, edit only our marked
+  block, write it back. Keep our block delimited with comment markers
+  (`# --- <site> (Money More ...) ---` / `# --- end Money More ---`).
+- Always `cp -a` a timestamped `.bak` before editing, run
+  `caddy validate --config /etc/caddy/Caddyfile`, and only `systemctl reload
+  caddy` on success. Never `systemctl restart` on an unvalidated file — a bad
+  config kills TLS for every tenant. On validation failure, restore the newest
+  `.bak` and report.
+- Any provisioning script must read the existing file and preserve other
+  tenants' blocks; never `cat >` a fixed template over it.
+- If other blocks are accidentally clobbered, restore them from
+  `/etc/caddy/Caddyfile.bak*` or re-add them before finishing. The
+  `leados-caddy.path` watchdog only protects LeadOS blocks — do not rely on it.
+
 ## Git workflow
 
 The GitHub remote is `https://github.com/Munyah17/Traders-Nation-Hub.git` (branch `main`).

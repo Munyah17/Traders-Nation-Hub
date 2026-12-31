@@ -1,16 +1,24 @@
 {
-  "version": "0.0.94",
+  "version": "0.0.95",
   "increment": "0.0.1",
-  "buildCount": 94,
-  "updatedAt": "2026-12-31T20:29:05.756Z",
+  "buildCount": 95,
+  "updatedAt": "2026-12-31T20:39:23.143Z",
   "history": [
     {
-      "version": "0.0.94",
+      "version": "0.0.95",
       "commit": null,
-      "date": "2026-12-31T20:29:05.756Z",
+      "date": "2026-12-31T20:39:23.143Z",
+      "author": "Devin",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.94",
+      "commit": "8ec4d1b",
+      "date": "2026-12-31T22:29:16+02:00",
       "author": "Devin",
       "type": "build",
-      "summary": "Application build"
+      "summary": "MT5 Link page: sidebar icon + full-width layout for readability"
     },
     {
       "version": "0.0.93",

@@ -16,7 +16,13 @@ from ..services.ai_providers import (
     resolve_provider_config,
     save_provider_config,
 )
-from ..services.control_plane import write_bot_control, written_control_version
+from ..services.control_plane import (
+    AUTONOMY_LEVEL_ALIASES,
+    CANONICAL_AUTONOMY_LEVELS,
+    normalize_autonomy_level,
+    write_bot_control,
+    written_control_version,
+)
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -161,11 +167,24 @@ def analyze_now(payload: AnalyzeRequest) -> dict:
     applied = False
     control_file = ""
     control_version = None
+    applied_autonomy_level = None
     if payload.apply and bot:
         if get_setting("global_kill_switch", "0") == "1":
             raise HTTPException(status_code=409, detail="global kill switch is enabled")
         if bot["status"] != "running":
             raise HTTPException(status_code=409, detail="bot must be running before AI control can be applied")
+        if payload.autonomy_level:
+            raw_level = str(payload.autonomy_level).strip().lower()
+            if raw_level not in CANONICAL_AUTONOMY_LEVELS and raw_level not in AUTONOMY_LEVEL_ALIASES:
+                raise HTTPException(
+                    status_code=400,
+                    detail="autonomy_level must be one of analysis-only, analysis-signal, semi-autonomous, guided-autonomous, or full-autonomous",
+                )
+            level = normalize_autonomy_level(payload.autonomy_level)
+            if level != normalize_autonomy_level(bot.get("autonomy_level")):
+                execute("UPDATE bots SET autonomy_level=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (level, bot["id"]))
+                bot = row("SELECT * FROM bots WHERE id=?", (payload.bot_id,))
+            applied_autonomy_level = level
         path = write_bot_control(
             bot,
             enabled=True,
@@ -178,6 +197,7 @@ def analyze_now(payload: AnalyzeRequest) -> dict:
         control_file = str(path)
         control_version = written_control_version(bot.get("control_file") or "MoneyMore_control.csv")
     stored_payload["applied"] = applied
+    stored_payload["applied_autonomy_level"] = applied_autonomy_level
     stored_payload["control_file"] = control_file
     stored_payload["control_version"] = control_version
     execute(
@@ -189,6 +209,7 @@ def analyze_now(payload: AnalyzeRequest) -> dict:
         "decision": decision,
         "decision_contract": decision_contract,
         "applied": applied,
+        "applied_autonomy_level": applied_autonomy_level,
         "control_file": control_file,
         "control_version": control_version,
     }

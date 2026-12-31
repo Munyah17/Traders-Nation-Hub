@@ -1,16 +1,24 @@
 {
-  "version": "0.0.86",
+  "version": "0.0.87",
   "increment": "0.0.1",
-  "buildCount": 86,
-  "updatedAt": "2026-12-31T13:00:16.926Z",
+  "buildCount": 87,
+  "updatedAt": "2026-12-31T13:06:14.150Z",
   "history": [
     {
-      "version": "0.0.86",
+      "version": "0.0.87",
       "commit": null,
-      "date": "2026-12-31T13:00:16.926Z",
+      "date": "2026-12-31T13:06:14.150Z",
       "author": "Munyah17",
       "type": "build",
       "summary": "Application build"
+    },
+    {
+      "version": "0.0.86",
+      "commit": "089c602",
+      "date": "2026-12-31T15:00:44+02:00",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Add MT5 Link terminal companion module"
     },
     {
       "version": "0.0.85",

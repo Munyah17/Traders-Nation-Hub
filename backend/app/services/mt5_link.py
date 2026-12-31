@@ -28,7 +28,7 @@ from pathlib import Path
 from ..config import DATA_DIR, DEFAULT_MT5_MQL5_ROOT, PROJECT_ROOT
 from ..db import execute, get_setting, row, rows, set_setting
 from ..security import unprotect_text
-from .control_plane import bot_runtime, common_files_root, files_root
+from .control_plane import bot_runtime, common_files_root, files_root, normalize_autonomy_level
 from .mt5_mcp import Mt5McpClient, Mt5McpError
 from .synthetic_instruments import classify_symbol, symbols_profile
 
@@ -530,6 +530,7 @@ def reconcile(account: dict | None = None, *, include_positions: bool = True) ->
                 "id": bot["id"],
                 "name": bot["name"],
                 "status": status,
+                "autonomy_level": normalize_autonomy_level(bot.get("autonomy_level")),
                 "magic": magic,
                 "symbols": canonical,
                 "timeframe": bot.get("timeframe"),

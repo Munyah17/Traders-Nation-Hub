@@ -93,6 +93,7 @@ class AnalyzeRequest(BaseModel):
     timeframe: str = "M15"
     context: str = ""
     apply: bool = False
+    autonomy_level: str | None = None
 
 
 class ControlWrite(BaseModel):

@@ -1,6 +1,7 @@
 import { Children, cloneElement, isValidElement, useCallback, useEffect, useId, useRef, useState } from 'react'
 import versionInfo from '../version.json'
 import { api } from './lib/api'
+import { AUTONOMY_LEVEL_OPTIONS, normalizeAutonomyLevel } from './lib/autonomy'
 import { useColorScheme } from './lib/useColorScheme'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
 import ChartsPage from './components/ChartsPage'
@@ -34,13 +35,7 @@ const MODEL_REVIEW_ACTIONS = {
   retire: 'Retire artifact',
   'reset-to-challenger': 'Reset to challenger',
 }
-const AUTONOMY_LEVEL_ALIASES = {
-  'manual-guarded': 'analysis-only',
-  'guarded-autonomous': 'full-autonomous',
-  'ml-gated-autonomous': 'guided-autonomous',
-}
-const normalizeAutonomyLevel = (value) =>
-  AUTONOMY_LEVEL_ALIASES[String(value || '').toLowerCase()] || String(value || 'full-autonomous').toLowerCase()
+const AUTONOMY_LEVEL_HINT = 'A graduated trust ladder. Analysis only computes and records the ML signal without trading. Analysis & signal adds an advisory direction filter on the EA\'s own setups when fresh validated analysis exists. Semi-autonomous gates entries on validated ML evidence at half the configured risk. Guided autonomy fully gates entries on the shadow-champion artifact. Full autonomy lets the EA trade its own deterministic analysis inside the hard risk limits.'
 
 const emptyBot = {
   account_id: '',
@@ -1052,7 +1047,7 @@ function App() {
   const [horizonPresets, setHorizonPresets] = useState([])
   const [holdingHorizon, setHoldingHorizon] = useState('custom')
   const [catastrophicOverrideForm, setCatastrophicOverrideForm] = useState({ reason: '', hours: 4 })
-  const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false })
+  const [aiForm, setAiForm] = useState({ bot_id: '', symbol: 'XAUUSD', timeframe: 'M15', context: '', apply: false, autonomy_level: '' })
   const [aiStatus, setAiStatus] = useState(null)
   const [aiProviders, setAiProviders] = useState([])
   const [aiScorecard, setAiScorecard] = useState([])
@@ -1740,6 +1735,7 @@ function App() {
       await api.post('/api/ai/analyze', {
         ...aiForm,
         bot_id: aiForm.bot_id ? Number(aiForm.bot_id) : null,
+        autonomy_level: aiForm.autonomy_level || null,
       })
     }, 'Market analysis completed.')
   }
@@ -1931,6 +1927,19 @@ function App() {
       bot_id: botId,
       reason: 'dashboard manual autonomous pause',
     }), 'Autonomous trading paused.')
+  }
+
+  function changeBotAutonomyLevel(botId, level) {
+    const bot = bots.find((item) => Number(item.id) === Number(botId))
+    if (!bot || !level || normalizeAutonomyLevel(bot.autonomy_level) === level) return
+    requestConfirmation({
+      eyebrow: 'Autonomy level',
+      title: `Set ${bot.name} to ${level}?`,
+      message: `This moves the bot to ${level} on the autonomy ladder and rewrites its MT5 control file.${level === 'full-autonomous' ? ' Full autonomy lets the expert advisor trade its own deterministic analysis without an ML gate; hard risk limits still apply.' : ''}`,
+      confirmLabel: 'Set Autonomy Level',
+      tone: level === 'full-autonomous' ? 'warning' : 'info',
+      action: () => runAction('autonomy-level', () => api.patch(`/api/bots/${botId}`, { autonomy_level: level }), `Autonomy level set to ${level} for ${bot.name}.`),
+    })
   }
 
   function haltBot(bot) {
@@ -2408,6 +2417,7 @@ function App() {
               busy={busy}
               onStart={startAutonomousTrading}
               onPause={pauseAutonomousTrading}
+              onChangeLevel={changeBotAutonomyLevel}
             />
             <section className="panel">
               <div className="panel-header">
@@ -2502,7 +2512,7 @@ function App() {
                 <Field label="Strategy Mode" className="field-hint-aside" hint="Scalp flattens positions shortly before the daily session close to reduce overnight gap risk. Adaptive does this automatically on M30 and lower; swing relies on longer timeframes and the maximum hold period. Micro-scalp is the small-account guerrilla mode: tight ATR stops, fast targets, forced time exits, cost-aware spread gates — and it permits risk levels that can destroy a small account in a handful of losses."><select name="strategy-mode" autoComplete="off" value={botForm.strategy_mode} onChange={(e) => { setHoldingHorizon('custom'); setBotForm({ ...botForm, strategy_mode: e.target.value }) }}><option value="adaptive">Adaptive</option><option value="scalp">Scalp</option><option value="swing">Swing</option><option value="micro-scalp">Micro-scalp (small accounts)</option></select></Field>
               </div>
               <div className="form-row form-row-single">
-                <Field label="Autonomy Level" hint="A graduated trust ladder. Analysis only computes and records the ML signal without trading. Analysis & signal adds an advisory direction filter on the EA's own setups when fresh validated analysis exists. Semi-autonomous gates entries on validated ML evidence at half the configured risk. Guided autonomy fully gates entries on the shadow-champion artifact. Full autonomy lets the EA trade its own deterministic analysis inside the hard risk limits."><select name="autonomy-level" autoComplete="off" value={normalizeAutonomyLevel(botForm.autonomy_level)} onChange={(e) => setBotForm({ ...botForm, autonomy_level: e.target.value })}><option value="analysis-only">Analysis only (no entries)</option><option value="analysis-signal">Analysis &amp; signal (advisory filter)</option><option value="semi-autonomous">Semi-autonomous (gated, 50% risk)</option><option value="guided-autonomous">Guided autonomy (fully ML-gated)</option><option value="full-autonomous">Full autonomy (deterministic EA)</option></select></Field>
+                <Field label="Autonomy Level" hint={AUTONOMY_LEVEL_HINT}><select name="autonomy-level" autoComplete="off" value={normalizeAutonomyLevel(botForm.autonomy_level)} onChange={(e) => setBotForm({ ...botForm, autonomy_level: e.target.value })}>{AUTONOMY_LEVEL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}</select></Field>
               </div>
               <div className="form-row">
                 <Field label="Stop ATR ×" hint="0 uses the strategy-mode default: 2.2 for standard modes or 0.7 for micro-scalp."><input name="atr-stop-mult" type="number" step="0.1" min="0" max="5" inputMode="decimal" autoComplete="off" value={botForm.atr_stop_mult} onChange={(e) => setBotForm({ ...botForm, atr_stop_mult: e.target.value })} /></Field>
@@ -2763,13 +2773,21 @@ function App() {
                 </div>
                 <Pill tone="warn">Bounded autonomy</Pill>
               </div>
-              <Field label="Bot"><select name="analysis-bot" autoComplete="off" value={aiForm.bot_id} onChange={(e) => setAiForm({ ...aiForm, bot_id: e.target.value })}><option value="">Analysis only</option>{bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}</select></Field>
+              <Field label="Bot"><select name="analysis-bot" autoComplete="off" value={aiForm.bot_id} onChange={(e) => setAiForm({ ...aiForm, bot_id: e.target.value })}><option value="">Analysis only</option>{bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name} — {normalizeAutonomyLevel(bot.autonomy_level)}</option>)}</select></Field>
               <div className="form-row">
                 <Field label="Symbol"><input name="analysis-symbol" autoComplete="off" spellCheck={false} value={aiForm.symbol} onChange={(e) => setAiForm({ ...aiForm, symbol: e.target.value })} /></Field>
                 <Field label="Timeframe"><select name="analysis-timeframe" autoComplete="off" value={aiForm.timeframe} onChange={(e) => setAiForm({ ...aiForm, timeframe: e.target.value })}>{EXECUTION_TIMEFRAMES.map((tf) => <option key={tf}>{tf}</option>)}</select></Field>
               </div>
               <Field label="Public News, Economic, or Market Context" hint="Paste public headlines, calendar events, or observations."><textarea name="market-context" rows="9" autoComplete="off" spellCheck={true} value={aiForm.context} onChange={(e) => setAiForm({ ...aiForm, context: e.target.value })} /></Field>
               <label className="checkbox"><input type="checkbox" checked={aiForm.apply} onChange={(e) => setAiForm({ ...aiForm, apply: e.target.checked })} /> <span>Apply resulting bias and risk multiplier to the selected running bot</span></label>
+              {aiForm.apply && aiForm.bot_id && (
+                <Field label="Apply at autonomy" hint="Also moves the bot to this rung of the autonomy ladder. Full autonomy lets the EA trade its own deterministic analysis inside the hard risk limits.">
+                  <select name="analysis-autonomy" autoComplete="off" value={aiForm.autonomy_level} onChange={(e) => setAiForm({ ...aiForm, autonomy_level: e.target.value })}>
+                    <option value="">Keep current ({normalizeAutonomyLevel(bots.find((bot) => String(bot.id) === String(aiForm.bot_id))?.autonomy_level)})</option>
+                    {AUTONOMY_LEVEL_OPTIONS.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+                  </select>
+                </Field>
+              )}
               <button type="submit" className="primary" disabled={busy === 'analyze'}>{busy === 'analyze' ? 'Analyzing…' : 'Analyze Market Context'}</button>
               <p className="muted-text">Deterministic limits apply regardless of provider. The embedded rules engine takes over whenever the external provider is unconfigured or its output fails validation.</p>
             </form>

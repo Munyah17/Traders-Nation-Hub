@@ -28,6 +28,7 @@ AUTONOMY_LEVEL_ALIASES = {
     "guarded-autonomous": "full-autonomous",
     "ml-gated-autonomous": "guided-autonomous",
 }
+CANONICAL_AUTONOMY_LEVELS = AUTONOMY_LEVELS - set(AUTONOMY_LEVEL_ALIASES)
 DEFAULT_TREND_ATR_STOP_MULT = 2.2
 DEFAULT_TREND_ATR_TARGET_MULT = 3.2
 DEFAULT_MICRO_SCALP_ATR_STOP_MULT = 0.7

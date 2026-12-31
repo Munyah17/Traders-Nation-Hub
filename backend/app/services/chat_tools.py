@@ -20,7 +20,15 @@ import time
 from ..db import get_setting, row, rows
 from ..security import unprotect_text
 from .ai_engine import analyze
-from .control_plane import bot_runtime, read_status_file, write_bot_control
+from .control_plane import (
+    AUTONOMY_LEVEL_ALIASES,
+    CANONICAL_AUTONOMY_LEVELS,
+    bot_runtime,
+    normalize_autonomy_level,
+    read_status_file,
+    write_bot_control,
+    write_bot_control_preserving,
+)
 from .mt5_mcp import Mt5McpClient, Mt5McpError
 from .portfolio_risk import portfolio_overview
 from .trade_analytics import trades_overview
@@ -241,6 +249,33 @@ def tool_halt_bot(arguments: dict) -> dict:
     return {"halted": True, "bot_id": bot["id"], "name": bot["name"]}
 
 
+def tool_set_bot_autonomy_level(arguments: dict) -> dict:
+    bot, error = _get_bot_or_error(arguments.get("bot_id"))
+    if error:
+        return error
+    raw_level = str(arguments.get("level") or "").strip().lower()
+    # normalize falls back to full-autonomous on unknown input, so validate the raw value first
+    if raw_level not in CANONICAL_AUTONOMY_LEVELS and raw_level not in AUTONOMY_LEVEL_ALIASES:
+        return {"error": f"level must be one of {sorted(CANONICAL_AUTONOMY_LEVELS)}"}
+    level = normalize_autonomy_level(raw_level)
+    previous = normalize_autonomy_level(bot.get("autonomy_level"))
+    if level == previous:
+        return {"bot_id": bot["id"], "autonomy_level": level, "changed": False}
+    from ..db import execute
+    execute("UPDATE bots SET autonomy_level=?, updated_at=CURRENT_TIMESTAMP WHERE id=?", (level, bot["id"]))
+    updated = row("SELECT * FROM bots WHERE id=?", (bot["id"],))
+    path = write_bot_control_preserving(updated)
+    execute(
+        "INSERT INTO risk_events(bot_id,account_id,event_type,severity,message,payload) VALUES(?,?,?,?,?,?)",
+        (
+            bot["id"], bot.get("account_id"), "bot-autonomy-level", "warning",
+            f"Autonomy level changed {previous} -> {level} through chat assistant confirmation",
+            json.dumps({"path": str(path), "source": "chat", "previous": previous, "level": level}),
+        ),
+    )
+    return {"bot_id": bot["id"], "autonomy_level": level, "changed": True, "control_file": str(path)}
+
+
 def tool_set_global_kill_switch(arguments: dict) -> dict:
     enabled = bool(arguments.get("enabled"))
     from ..db import execute, set_setting
@@ -388,6 +423,19 @@ BUILTIN_TOOLS = {
         },
         "write": True,
         "handler": tool_halt_bot,
+    },
+    "set_bot_autonomy_level": {
+        "description": "Change a bot's position on the autonomy ladder: analysis-only (record signals, no trading), analysis-signal (advisory direction filter), semi-autonomous (ML-gated at half risk), guided-autonomous (fully ML-gated), or full-autonomous (deterministic EA inside hard limits). Rewrites the bot control file. Requires user confirmation.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "bot_id": {"type": "integer", "description": "Bot id from list_bots"},
+                "level": {"type": "string", "description": "One of analysis-only, analysis-signal, semi-autonomous, guided-autonomous, full-autonomous"},
+            },
+            "required": ["bot_id", "level"],
+        },
+        "write": True,
+        "handler": tool_set_bot_autonomy_level,
     },
     "set_global_kill_switch": {
         "description": "Engage or clear the global kill switch that blocks execution for every bot. Requires user confirmation.",

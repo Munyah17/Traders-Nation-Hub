@@ -264,13 +264,14 @@ export default function MT5LinkPage({ accounts = [] }) {
         <div className="table-wrap">
           <table>
             <thead>
-              <tr><th scope="col">Bot</th><th scope="col">Status</th><th scope="col">Magic</th><th scope="col">Execution</th><th scope="col">EA link</th><th scope="col">Control ack</th></tr>
+              <tr><th scope="col">Bot</th><th scope="col">Status</th><th scope="col">Autonomy</th><th scope="col">Magic</th><th scope="col">Execution</th><th scope="col">EA link</th><th scope="col">Control ack</th></tr>
             </thead>
             <tbody>
               {(reconcile?.bots || []).map((bot) => (
                 <tr key={bot.id}>
                   <td data-label="Bot"><strong>{bot.name}</strong><small>{bot.symbols.join(', ')}</small></td>
                   <td data-label="Status"><Pill tone={bot.status === 'running' ? 'good' : 'muted'}>{bot.status}</Pill></td>
+                  <td data-label="Autonomy"><Pill tone={bot.autonomy_level === 'full-autonomous' ? 'warn' : 'muted'}>{bot.autonomy_level || '—'}</Pill></td>
                   <td data-label="Magic" translate="no">{bot.magic}</td>
                   <td data-label="Execution">
                     {bot.execution_profile
@@ -291,8 +292,8 @@ export default function MT5LinkPage({ accounts = [] }) {
                   </td>
                 </tr>
               ))}
-              {reconcile && !reconcile.bots.length && <tr><td colSpan="6"><EmptyState title="No bots">Create a bot on the Bots page to see reconciliation rows.</EmptyState></td></tr>}
-              {!reconcile && <tr><td colSpan="6"><EmptyState title="Reconciliation unavailable">Start the backend to load this report.</EmptyState></td></tr>}
+              {reconcile && !reconcile.bots.length && <tr><td colSpan="7"><EmptyState title="No bots">Create a bot on the Bots page to see reconciliation rows.</EmptyState></td></tr>}
+              {!reconcile && <tr><td colSpan="7"><EmptyState title="Reconciliation unavailable">Start the backend to load this report.</EmptyState></td></tr>}
             </tbody>
           </table>
         </div>

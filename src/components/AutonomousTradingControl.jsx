@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { AUTONOMY_LEVEL_OPTIONS, normalizeAutonomyLevel } from '../lib/autonomy'
 import './AutonomousTradingControl.css'
 
 function Pill({ children, tone = 'neutral' }) {
@@ -26,7 +27,7 @@ function formatProfitFactor(value) {
   return Number.isFinite(number) ? number.toFixed(2) : '—'
 }
 
-export default function AutonomousTradingControl({ autonomy, bots, accounts, busy, onStart, onPause }) {
+export default function AutonomousTradingControl({ autonomy, bots, accounts, busy, onStart, onPause, onChangeLevel }) {
   const [chosenBotId, setChosenBotId] = useState('')
   const fallbackBotId = autonomy?.bot_id || bots[0]?.id || ''
   const selectedBotId = chosenBotId && bots.some((bot) => String(bot.id) === chosenBotId) ? chosenBotId : String(fallbackBotId)
@@ -74,6 +75,18 @@ export default function AutonomousTradingControl({ autonomy, bots, accounts, bus
             ))}
           </select>
         </label>
+        <label className="field autonomous-bot-picker">
+          <span className="field-label">Autonomy Level</span>
+          <select
+            value={normalizeAutonomyLevel(selectedBot?.autonomy_level)}
+            onChange={(event) => onChangeLevel?.(Number(selectedBotId), event.target.value)}
+            disabled={!selectedBot || busy === 'autonomy-level' || busy === 'autonomy-start' || busy === 'autonomy-pause'}
+          >
+            {AUTONOMY_LEVEL_OPTIONS.map((option) => (
+              <option key={option.value} value={option.value}>{option.label}</option>
+            ))}
+          </select>
+        </label>
         <div className="autonomy-actions" role="group" aria-label="Autonomous trading controls">
           <button type="button" className="primary" disabled={startDisabled} onClick={() => onStart(Number(selectedBotId))}>
             {busy === 'autonomy-start' ? 'Starting…' : 'Start Autonomous'}
@@ -86,7 +99,7 @@ export default function AutonomousTradingControl({ autonomy, bots, accounts, bus
 
       <div className="metric-strip autonomy-metrics" role="group" aria-label="Autonomous execution status details">
         <span>Environment <strong>{environment}</strong></span>
-        <span>Autonomy <strong>{selectedBot?.autonomy_level || 'full-autonomous'}</strong></span>
+        <span>Autonomy <strong>{normalizeAutonomyLevel(selectedBot?.autonomy_level)}</strong></span>
         <span>ATR stop/target <strong>{selectedBot?.effective_atr_stop_mult || '—'}× / {selectedBot?.effective_atr_target_mult || '—'}×</strong></span>
         <span>Control file <strong>{controlFileLabel}</strong></span>
         <span>EA bridge <strong>{eaBridgeLabel}</strong></span>

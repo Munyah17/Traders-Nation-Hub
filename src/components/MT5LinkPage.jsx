@@ -80,7 +80,7 @@ export default function MT5LinkPage({ accounts = [] }) {
     setLoading(false)
   }, [query])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => { void Promise.resolve().then(load) }, [load])
 
   async function refreshContracts() {
     setBusyAction('contracts')

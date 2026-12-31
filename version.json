@@ -1,16 +1,24 @@
 {
-  "version": "0.0.92",
+  "version": "0.0.93",
   "increment": "0.0.1",
-  "buildCount": 92,
-  "updatedAt": "2026-12-31T13:46:45.544Z",
+  "buildCount": 93,
+  "updatedAt": "2026-12-31T13:47:04.358Z",
   "history": [
     {
-      "version": "0.0.92",
+      "version": "0.0.93",
       "commit": null,
-      "date": "2026-12-31T13:46:45.544Z",
+      "date": "2026-12-31T13:47:04.358Z",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Application build"
+    },
+    {
+      "version": "0.0.92",
+      "commit": "23d2e82",
+      "date": "2026-12-31T15:46:45+02:00",
       "author": "Munyah17",
       "type": "commit",
-      "summary": "Repository commit"
+      "summary": "Validate EA management against immutable tester evidence"
     },
     {
       "version": "0.0.91",

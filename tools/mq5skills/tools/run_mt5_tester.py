@@ -238,6 +238,9 @@ def main() -> int:
     shutil.copytree(include, mql5 / "Include")
     if (cm.TEMPLATES / "Include").exists():
         shutil.copytree(cm.TEMPLATES / "Include", mql5 / "Include", dirs_exist_ok=True)
+    project_include = Path(__file__).resolve().parents[3] / "mql5" / "Include"
+    if project_include.is_dir():
+        shutil.copytree(project_include, mql5 / "Include", dirs_exist_ok=True)
     (mql5 / "Experts").mkdir(parents=True)
     src = mql5 / "Experts" / ea.name
     shutil.copy2(ea, src)

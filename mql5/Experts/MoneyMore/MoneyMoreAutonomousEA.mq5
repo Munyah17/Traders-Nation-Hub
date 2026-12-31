@@ -374,6 +374,25 @@ bool AtrRatio(const int handle, double &atr, double &ratio)
   }
 
 //+------------------------------------------------------------------+
+bool SnapshotFailure(const int index, const string stage)
+  {
+   if((bool)MQLInfoInteger(MQL_TESTER))
+     {
+      static string last_stage = "";
+      if(stage != last_stage)
+        {
+         PrintFormat("[DIAG] %s snapshot unavailable: %s | calculated ef %d es %d atr %d adx %d rsi %d bands %d | error %d",
+                     g_symbols[index], stage,
+                     BarsCalculated(g_ema_fast[index]), BarsCalculated(g_ema_slow[index]),
+                     BarsCalculated(g_atr[index]), BarsCalculated(g_adx[index]),
+                     BarsCalculated(g_rsi[index]), BarsCalculated(g_bands[index]), GetLastError());
+         last_stage = stage;
+        }
+     }
+   return false;
+  }
+
+//+------------------------------------------------------------------+
 bool ReadSnapshot(const int index, MMSnapshot &snapshot)
   {
    snapshot.valid = false;
@@ -389,18 +408,20 @@ bool ReadSnapshot(const int index, MMSnapshot &snapshot)
    snapshot.low2   = iLow(symbol, g_active_timeframe, 2);
    snapshot.close2 = iClose(symbol, g_active_timeframe, 2);
    if(snapshot.close1 <= 0.0 || snapshot.close2 <= 0.0 || snapshot.high1 <= snapshot.low1 || snapshot.high2 <= snapshot.low2)
-      return false;
-   if(!CopyValue(g_ema_fast[index], 0, 1, snapshot.ema_fast1)) return false;
-   if(!CopyValue(g_ema_fast[index], 0, 2, snapshot.ema_fast2)) return false;
-   if(!CopyValue(g_ema_slow[index], 0, 1, snapshot.ema_slow1)) return false;
-   if(!AtrRatio(g_atr[index], snapshot.atr, snapshot.atr_ratio)) return false;
-   if(!CopyValue(g_adx[index], 0, 1, snapshot.adx)) return false;
-   if(!CopyValue(g_rsi[index], 0, 1, snapshot.rsi)) return false;
-   if(!CopyValue(g_bands[index], 0, 1, snapshot.band_middle)) return false;
-   if(!CopyValue(g_bands[index], 1, 1, snapshot.band_upper)) return false;
-   if(!CopyValue(g_bands[index], 2, 1, snapshot.band_lower)) return false;
+      return SnapshotFailure(index, "invalid closed-bar OHLC");
+   if(!CopyValue(g_ema_fast[index], 0, 1, snapshot.ema_fast1)) return SnapshotFailure(index, "ema fast shift 1");
+   if(!CopyValue(g_ema_fast[index], 0, 2, snapshot.ema_fast2)) return SnapshotFailure(index, "ema fast shift 2");
+   if(!CopyValue(g_ema_slow[index], 0, 1, snapshot.ema_slow1)) return SnapshotFailure(index, "ema slow shift 1");
+   if(!AtrRatio(g_atr[index], snapshot.atr, snapshot.atr_ratio)) return SnapshotFailure(index, "atr ratio");
+   if(!CopyValue(g_adx[index], 0, 1, snapshot.adx)) return SnapshotFailure(index, "adx");
+   if(!CopyValue(g_rsi[index], 0, 1, snapshot.rsi)) return SnapshotFailure(index, "rsi");
+   if(!CopyValue(g_bands[index], 0, 1, snapshot.band_middle)) return SnapshotFailure(index, "bands middle");
+   if(!CopyValue(g_bands[index], 1, 1, snapshot.band_upper)) return SnapshotFailure(index, "bands upper");
+   if(!CopyValue(g_bands[index], 2, 1, snapshot.band_lower)) return SnapshotFailure(index, "bands lower");
    snapshot.valid = (snapshot.atr > 0.0);
-   return snapshot.valid;
+   if(!snapshot.valid)
+      return SnapshotFailure(index, "nonpositive atr");
+   return true;
   }
 
 //+------------------------------------------------------------------+
@@ -1957,13 +1978,12 @@ int OnInit()
       if(vmin <= 0.0 || !SymbolInfoTick(sym, t) || t.ask <= 0.0)
          continue;
       double atr_value = 0.0;
-      int atr_handle = iATR(sym, InpTimeframe, 14);
+      int atr_handle = g_atr[s];
       if(atr_handle != INVALID_HANDLE)
         {
          double buf[];
          if(CopyBuffer(atr_handle, 0, 1, 1, buf) == 1)
             atr_value = buf[0];
-         IndicatorRelease(atr_handle);
         }
       double stop_dist = atr_value > 0.0 ? atr_value * InpAtrStopMult : 0.0;
       double scalp_dist = atr_value > 0.0 ? atr_value * InpMicroScalpStopAtr : 0.0;

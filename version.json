@@ -1,16 +1,24 @@
 {
-  "version": "0.0.91",
+  "version": "0.0.92",
   "increment": "0.0.1",
-  "buildCount": 91,
-  "updatedAt": "2026-12-31T13:42:37.613Z",
+  "buildCount": 92,
+  "updatedAt": "2026-12-31T13:46:45.544Z",
   "history": [
     {
-      "version": "0.0.91",
+      "version": "0.0.92",
       "commit": null,
-      "date": "2026-12-31T13:42:37.613Z",
+      "date": "2026-12-31T13:46:45.544Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.91",
+      "commit": "c31180f",
+      "date": "2026-12-31T15:42:37+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Align full-autonomy supervisor test with self-governed control writes"
     },
     {
       "version": "0.0.90",

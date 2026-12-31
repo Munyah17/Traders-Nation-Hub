@@ -120,8 +120,21 @@ def find_decision_index(frame: pd.DataFrame, entry_utc: datetime, timeframe_minu
 
 
 def validation_spec_for_trip(trip: dict, atr_value: float | None, entry_price: float | None, timeframe_minutes: int, duration_minutes: float | None) -> EAManagementSpec:
-    stop_mult = 2.2
-    target_mult = 3.2
+    payload = decode_json_object(trip.get("payload"))
+    tester_inputs = payload.get("tester_inputs") if isinstance(payload.get("tester_inputs"), dict) else {}
+
+    def input_float(name: str, default: float) -> float:
+        value = numeric(tester_inputs.get(name))
+        return float(value) if value is not None else default
+
+    def input_bool(name: str, default: bool) -> bool:
+        value = tester_inputs.get(name)
+        if value in (None, ""):
+            return default
+        return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+    stop_mult = input_float("InpAtrStopMult", 2.2)
+    target_mult = input_float("InpAtrTargetMult", 3.2)
     if atr_value and atr_value > 0 and entry_price and entry_price > 0:
         stop_price = numeric(trip.get("stop_price"))
         target_price = numeric(trip.get("target_price"))
@@ -129,19 +142,35 @@ def validation_spec_for_trip(trip: dict, atr_value: float | None, entry_price: f
             stop_mult = abs(entry_price - stop_price) / atr_value
         if target_price and target_price > 0:
             target_mult = abs(target_price - entry_price) / atr_value
-    hold_bars = int(math.ceil((duration_minutes or timeframe_minutes * 20) / timeframe_minutes)) + 3
+    if duration_minutes and duration_minutes > 0:
+        hold_bars = int(math.ceil(duration_minutes / timeframe_minutes))
+    else:
+        hold_bars = 20
+    break_even_trigger = input_float("InpBreakEvenTriggerAtr", 1.2)
+    trail_trigger = input_float("InpTrailTriggerAtr", 1.2)
+    trail_distance = input_float("InpTrailDistanceAtr", 1.6)
+    strategy_mode = str(tester_inputs.get("InpStrategyMode") or "").strip().lower()
+    flatten_minutes = input_float("InpScalpFlattenBeforeEndMinutes", 5.0)
+    if strategy_mode == "swing" or (strategy_mode == "adaptive" and timeframe_minutes > 30):
+        flatten_minutes = 0.0
+    if strategy_mode == "micro-scalp":
+        max_holding_minutes = input_float("InpMicroScalpMaxHoldMinutes", 45.0)
+    else:
+        max_holding_minutes = input_float("InpMaxPositionHoldHours", 4320.0) * 60.0
     return EAManagementSpec(
         stop_atr_mult=max(0.05, stop_mult),
         target_atr_mult=max(0.05, target_mult),
         max_bars=max(2, min(500, hold_bars)),
         expected_bar_minutes=float(timeframe_minutes),
-        break_even_trigger_atr=1.2,
-        break_even_buffer_points=20.0,
-        trail_trigger_atr=1.2,
-        trail_distance_atr=1.6,
-        flatten_before_session_end_minutes=5.0,
+        break_even_trigger_atr=break_even_trigger,
+        break_even_buffer_points=input_float("InpBreakEvenBufferPoints", 20.0),
+        trail_trigger_atr=trail_trigger,
+        trail_distance_atr=trail_distance,
+        use_break_even=input_bool("InpUseBreakEvenLock", True) and break_even_trigger > 0,
+        use_trailing=trail_trigger > 0 and trail_distance > 0,
+        flatten_before_session_end_minutes=flatten_minutes,
         no_entry_before_session_end_minutes=0.0,
-        max_holding_minutes=0.0,
+        max_holding_minutes=max_holding_minutes,
     )
 
 

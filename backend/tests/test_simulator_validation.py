@@ -8,7 +8,7 @@ import pandas as pd
 import backend.app.db as db
 from backend.app.services.market_data import upsert_market_bars
 from backend.app.services.scalp_training import ensure_atr_column
-from backend.app.services.simulator_validation import normalize_symbol_for_storage, validate_ea_management_simulator
+from backend.app.services.simulator_validation import normalize_symbol_for_storage, validate_ea_management_simulator, validation_spec_for_trip
 
 
 class SimulatorValidationTests(unittest.TestCase):
@@ -93,6 +93,26 @@ class SimulatorValidationTests(unittest.TestCase):
         self.assertLess(comparison["r_error"], 0.02)
         self.assertIn("insufficient matched realized/tester round trips", report["failures"][0])
         self.assertIn("decision-timeframe OHLC bars only", report["limitations"][0])
+
+    def test_tester_strategy_mode_controls_session_flattening_and_time_exit_spec(self):
+        swing = validation_spec_for_trip(
+            {"payload": json.dumps({"tester_inputs": {"InpStrategyMode": "swing", "InpScalpFlattenBeforeEndMinutes": "5"}})},
+            atr_value=1.0, entry_price=100.0, timeframe_minutes=15, duration_minutes=60.0,
+        )
+        self.assertEqual(swing.flatten_before_session_end_minutes, 0.0)
+        adaptive_h1 = validation_spec_for_trip(
+            {"payload": json.dumps({"tester_inputs": {"InpStrategyMode": "adaptive", "InpScalpFlattenBeforeEndMinutes": "5"}})},
+            atr_value=1.0, entry_price=100.0, timeframe_minutes=60, duration_minutes=60.0,
+        )
+        self.assertEqual(adaptive_h1.flatten_before_session_end_minutes, 0.0)
+        self.assertEqual(adaptive_h1.max_bars, 2)
+        micro = validation_spec_for_trip(
+            {"payload": json.dumps({"tester_inputs": {"InpStrategyMode": "micro-scalp", "InpMicroScalpMaxHoldMinutes": "45", "InpMaxPositionHoldHours": "4320"}})},
+            atr_value=1.0, entry_price=100.0, timeframe_minutes=15, duration_minutes=60.0,
+        )
+        self.assertEqual(micro.max_holding_minutes, 45.0)
+        self.assertEqual(micro.max_bars, 4)
+
 
     def test_missing_bars_are_counted_as_skips_not_matches(self):
         db.execute(

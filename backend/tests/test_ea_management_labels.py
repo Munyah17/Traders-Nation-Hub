@@ -59,7 +59,7 @@ class EAManagementLabelTests(unittest.TestCase):
         self.assertAlmostEqual(first["exit_price"], 100.1)
         self.assertAlmostEqual(first["net_r"], 0.05)
 
-    def test_trailing_stop_uses_conservative_close_based_distance(self):
+    def test_trailing_stop_uses_favorable_extreme_ratchet(self):
         data = frame([
             (99.0, 99.5, 98.5, 99.0),
             (100.0, 101.15, 99.9, 101.1),
@@ -75,6 +75,46 @@ class EAManagementLabelTests(unittest.TestCase):
         self.assertEqual(first["stop_kind"], "managed-stop")
         self.assertAlmostEqual(first["exit_price"], 101.0)
         self.assertAlmostEqual(first["net_r"], 0.5)
+
+    def test_trailing_trigger_without_stop_improvement_is_not_counted_as_activation(self):
+        data = frame([
+            (99.0, 99.5, 98.5, 99.0),
+            (100.0, 101.15, 99.9, 101.1),
+            (101.1, 102.2, 101.1, 101.2),
+            (101.2, 101.3, 100.0, 101.1),
+            (101.1, 101.2, 100.8, 101.0),
+            (101.0, 101.1, 100.7, 100.9),
+        ])
+        result = ea_management_outcomes_v3(
+            data,
+            1,
+            spec(trail_trigger_atr=1.0, trail_distance_atr=2.2, break_even_trigger_atr=1.0),
+            ScalpCostModel(0.0, 0.0, 0.0, 100.0),
+        )
+        first = result.iloc[0]
+        self.assertTrue(first["break_even_triggered"])
+        self.assertFalse(first["trailing_activated"])
+
+
+    def test_break_even_trigger_uses_previously_closed_bar_atr(self):
+        data = frame([
+            (99.0, 99.5, 98.5, 99.0),
+            (100.0, 100.5, 99.9, 100.4),
+            (100.4, 101.0, 99.9, 100.7),
+            (100.7, 101.5, 100.7, 101.0),
+            (101.0, 101.0, 100.45, 100.7),
+            (100.7, 100.8, 100.6, 100.7),
+        ])
+        data.loc[data.index[1], "atr_14"] = 2.0
+        result = ea_management_outcomes_v3(
+            data,
+            1,
+            spec(break_even_trigger_atr=1.0, use_trailing=False),
+            ScalpCostModel(0.0, 0.0, 0.0, 100.0),
+        )
+        first = result[result["bar_index"] == 1].iloc[0]
+        self.assertTrue(first["break_even_triggered"])
+        self.assertAlmostEqual(first["exit_price"], 100.5)
 
     def test_short_stop_trigger_uses_exit_side_ask_approximation(self):
         rows = [

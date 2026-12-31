@@ -43,6 +43,7 @@ from ..services.scalp_training import (
 from ..services.scalp_shadow import evaluate_pending_scalp_shadow, latest_shadow_predictions, refresh_scalp_shadow
 from ..services.spread_quality import build_spread_quality_report
 from ..services.simulator_validation import validate_ea_management_simulator
+from ..services.tester_evidence import import_tester_report, latest_tester_run_id, tester_runs, validate_tester_run
 
 router = APIRouter(prefix="/api/training", tags=["training"])
 
@@ -111,6 +112,12 @@ class PredictRequest(BaseModel):
 class ModelReviewRequest(BaseModel):
     action: str = Field(min_length=1, max_length=80)
     reason: str = Field(default="", max_length=500)
+
+
+class TesterEvidenceImportRequest(BaseModel):
+    report_path: str = Field(min_length=1, max_length=1000)
+    telemetry_path: str = Field(default="", max_length=1000)
+    server_tz_model: str = Field(default="eu-dst", max_length=30)
 
 
 class KnowledgeContextRequest(BaseModel):
@@ -357,6 +364,47 @@ def ea_management_validation_report(
 ) -> dict:
     """Validate the bar-only v3 management simulator against realized round trips."""
     return validate_ea_management_simulator(symbol=symbol, timeframe=timeframe, limit=limit)
+
+
+@router.get("/tester-runs")
+def list_tester_evidence_runs(limit: int = 20) -> dict:
+    """List immutable imported Strategy Tester evidence runs."""
+    return {"items": tester_runs(limit=limit)}
+
+
+@router.post("/tester-evidence/import", status_code=201)
+def import_tester_evidence(payload: TesterEvidenceImportRequest) -> dict:
+    """Import a local tester HTML report and optional run-scoped telemetry CSV."""
+    if payload.server_tz_model not in {"eu-dst", "us-dst", "fixed"}:
+        raise HTTPException(status_code=400, detail="server_tz_model must be eu-dst, us-dst, or fixed")
+    try:
+        return import_tester_report(
+            payload.report_path,
+            telemetry_path=payload.telemetry_path or None,
+            server_tz_model=payload.server_tz_model,
+        )
+    except (FileNotFoundError, ValueError, RuntimeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/tester-validation")
+def tester_validation_report(
+    run_id: int | None = None,
+    symbol: str | None = None,
+    timeframe: str | None = None,
+    min_matched: int = 10,
+    server_tz_model: str = "eu-dst",
+) -> dict:
+    """Validate the bar-only v3 simulator against imported Strategy Tester round trips."""
+    if server_tz_model not in {"eu-dst", "us-dst", "fixed"}:
+        raise HTTPException(status_code=400, detail="server_tz_model must be eu-dst, us-dst, or fixed")
+    resolved_run_id = run_id if run_id is not None else latest_tester_run_id(symbol=symbol, timeframe=timeframe)
+    if resolved_run_id is None:
+        raise HTTPException(status_code=404, detail="no imported tester evidence run found")
+    try:
+        return validate_tester_run(resolved_run_id, server_tz_model=server_tz_model, min_matched=max(1, min(1000, int(min_matched))))
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.get("/outcome-learning")

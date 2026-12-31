@@ -24,8 +24,10 @@ class EAManagementSpec:
 
     Portfolio-level equity/floating-loss guards are deliberately outside this
     isolated per-trade outcome label. Break-even and trailing improvements are
-    detected from bar extremes but applied only after that bar, making the result
-    a conservative approximation rather than exact execution replay.
+    detected from bar extremes because the EA manages positions continuously, but
+    they are applied only after that bar. Trigger and trailing distances use the
+    previously closed bar's ATR, matching the EA's closed-bar snapshot. The result
+    remains an approximation rather than exact execution replay.
     """
 
     stop_atr_mult: float
@@ -278,6 +280,7 @@ def ea_management_outcomes_v3(
             position_close = close[j] + (spread_j if side == -1 else 0.0)
             favorable_extreme_price = high[j] if side == 1 else low[j] + spread_j
             favorable_extreme = side * (favorable_extreme_price - entry)
+            management_atr = atr[j - 1] if j > 0 and np.isfinite(atr[j - 1]) and atr[j - 1] > 0 else decision_atr
 
             old_stop = stop
             candidate_stop = stop
@@ -286,20 +289,24 @@ def ea_management_outcomes_v3(
             if (
                 management.use_break_even
                 and management.break_even_trigger_atr > 0
-                and favorable_extreme >= decision_atr * management.break_even_trigger_atr
+                and favorable_extreme >= management_atr * management.break_even_trigger_atr
             ):
-                candidate_break_even = True
                 lock_price = entry + side * buffer_price
-                candidate_stop = max(candidate_stop, lock_price) if side == 1 else min(candidate_stop, lock_price)
+                improves_stop = lock_price > candidate_stop + 1e-12 if side == 1 else lock_price < candidate_stop - 1e-12
+                if improves_stop:
+                    candidate_break_even = True
+                    candidate_stop = lock_price
             if (
                 management.use_trailing
                 and management.trail_trigger_atr > 0
                 and management.trail_distance_atr > 0
-                and favorable_extreme >= decision_atr * management.trail_trigger_atr
+                and favorable_extreme >= management_atr * management.trail_trigger_atr
             ):
-                candidate_trailing = True
-                trail_candidate = position_close - side * decision_atr * management.trail_distance_atr
-                candidate_stop = max(candidate_stop, trail_candidate) if side == 1 else min(candidate_stop, trail_candidate)
+                trail_candidate = favorable_extreme_price - side * management_atr * management.trail_distance_atr
+                improves_stop = trail_candidate > candidate_stop + 1e-12 if side == 1 else trail_candidate < candidate_stop - 1e-12
+                if improves_stop:
+                    candidate_trailing = True
+                    candidate_stop = trail_candidate
 
             if side == 1:
                 stop_hit = low[j] <= stop

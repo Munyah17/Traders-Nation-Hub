@@ -102,6 +102,18 @@ For a Strategy Tester run, use the vendored runner:
 python tools/mq5skills/tools/run_mt5_tester.py <file.mq5> --symbol <SYMBOL> --period <TF> --from YYYY.MM.DD --to YYYY.MM.DD --model 4
 ```
 
+For controlled MoneyMore simulator-fidelity validation, close `terminal64.exe` and use the project wrapper so tester telemetry is unique to the run and imported immutably:
+
+```bash
+python tools/run_moneymore_tester_validation.py --symbol XAUUSD --period M15 --from YYYY.MM.DD --to YYYY.MM.DD --model 4
+```
+
+Existing tester HTML reports can be imported without rerunning the tester:
+
+```bash
+python tools/import_mt5_tester_evidence.py <report.htm> --telemetry <run-execution.csv>
+```
+
 For broker-specific ML training data, compile `mql5/Scripts/MoneyMore/MoneyMoreExportBars.mq5`, close `terminal64.exe`, then run:
 
 ```bash

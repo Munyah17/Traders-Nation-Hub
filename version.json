@@ -1,16 +1,24 @@
 {
-  "version": "0.0.79",
+  "version": "0.0.80",
   "increment": "0.0.1",
-  "buildCount": 79,
-  "updatedAt": "2026-12-31T11:54:30.834Z",
+  "buildCount": 80,
+  "updatedAt": "2026-12-31T11:56:36.039Z",
   "history": [
     {
-      "version": "0.0.79",
+      "version": "0.0.80",
       "commit": null,
-      "date": "2026-12-31T11:54:30.834Z",
+      "date": "2026-12-31T11:56:36.039Z",
       "author": "Munyah17",
       "type": "commit",
       "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.79",
+      "commit": "339c706",
+      "date": "2026-12-31T13:54:30+02:00",
+      "author": "Munyah17",
+      "type": "commit",
+      "summary": "Compress charts chrome into two single-row scrollable strips"
     },
     {
       "version": "0.0.78",

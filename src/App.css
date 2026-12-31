@@ -4181,16 +4181,6 @@ button.danger-outline:hover {
   margin-bottom: 10px;
 }
 
-.chart-chips {
-  display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
-  margin-bottom: 8px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  padding-bottom: 2px;
-}
-
 .chart-chip {
   flex: 0 0 auto;
   padding: 3px 9px;
@@ -4239,6 +4229,11 @@ button.danger-outline:hover {
 .chart-symbol-input {
   width: 110px;
   flex: 0 0 auto;
+}
+
+.chart-symbol-select {
+  flex: 0 0 auto;
+  font-weight: 600;
 }
 
 .chart-icon-btn {

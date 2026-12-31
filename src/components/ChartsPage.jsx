@@ -318,18 +318,16 @@ export default function ChartsPage() {
         </div>
       </div>
 
-      <div className="chart-chips" role="group" aria-label="Quick symbols">
-        {QUICK_SYMBOLS.map((item) => (
-          <button
-            key={item}
-            type="button"
-            className={`chart-chip${querySymbol === item ? ' active' : ''}`}
-            onClick={() => setSymbol(item)}
-          >{item}</button>
-        ))}
-      </div>
-
       <div className="charts-bar">
+        <select
+          className="chart-symbol-select"
+          value={QUICK_SYMBOLS.includes(querySymbol) ? querySymbol : ''}
+          onChange={(e) => setSymbol(e.target.value)}
+          aria-label="Instrument"
+        >
+          <option value="" disabled>Instrument…</option>
+          {QUICK_SYMBOLS.map((item) => <option key={item} value={item}>{item}</option>)}
+        </select>
         <input
           className="chart-symbol-input"
           list="chart-symbols"

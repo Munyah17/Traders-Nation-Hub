@@ -59,12 +59,18 @@ def main() -> int:
         sys.path.insert(0, str(PROJECT_ROOT))
     from backend.app.services.mt5_bars import import_mt5_bars
     from backend.app.services.spread_quality import build_spread_quality_report
+    from backend.app.services.symbol_sessions import import_symbol_sessions
 
     print("Importing exported broker bars with additive spread/context preservation...")
     imported = import_mt5_bars(PROJECT_ROOT / args.out)
+    try:
+        sessions_imported = import_symbol_sessions(PROJECT_ROOT / args.out)
+    except FileNotFoundError as exc:
+        sessions_imported = {"imported_files": 0, "warning": str(exc)}
     quality = build_spread_quality_report()
     payload = {
         "import": imported,
+        "symbol_sessions": sessions_imported,
         "spread_totals": quality.get("totals") or {},
         "series": quality.get("series") or [],
         "recommended_actions": quality.get("recommended_actions") or [],

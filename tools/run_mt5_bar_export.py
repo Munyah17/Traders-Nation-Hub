@@ -19,6 +19,7 @@ from pathlib import Path
 TERMINAL_ROOT = Path(r"C:\Program Files\MetaTrader 5")
 FILES_ROOT = TERMINAL_ROOT / "MQL5" / "Files"
 PREFIX = "MoneyMore_bars"
+SESSIONS_FILE_NAME = "MoneyMore_symbol_sessions.csv"
 SCRIPT_EX5 = TERMINAL_ROOT / "MQL5" / "Scripts" / "MoneyMore" / "MoneyMoreExportBars.ex5"
 
 
@@ -101,6 +102,11 @@ def main() -> int:
     for path in FILES_ROOT.glob(f"{PREFIX}_*.csv"):
         target = out_dir / path.name
         shutil.copy2(path, target)
+        copied.append(target.name)
+    sessions = FILES_ROOT / SESSIONS_FILE_NAME
+    if sessions.is_file():
+        target = out_dir / sessions.name
+        shutil.copy2(sessions, target)
         copied.append(target.name)
     manifest_target = out_dir / manifest.name
     shutil.copy2(manifest, manifest_target)

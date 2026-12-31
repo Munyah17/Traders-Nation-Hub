@@ -106,6 +106,9 @@ def ea_management_outcomes_v3(
     side: int,
     management: EAManagementSpec,
     cost: ScalpCostModel,
+    *,
+    session_end_timestamps: list | None = None,
+    session_end_provenance: str | None = None,
 ) -> pd.DataFrame:
     """Simulate EA-style managed outcomes for scalp label v3.
 
@@ -141,11 +144,18 @@ def ea_management_outcomes_v3(
         if management.expected_bar_minutes > 0
         else 0.0
     )
-    session_ends = derive_session_end_timestamps(
-        timestamps,
-        expected_bar_minutes=management.expected_bar_minutes,
-        max_gap_multiplier=management.max_gap_multiplier,
-    )
+    if session_end_timestamps is not None:
+        if len(session_end_timestamps) != count:
+            raise ValueError("session_end_timestamps must have the same length as frame")
+        session_ends = list(session_end_timestamps)
+        session_provenance = session_end_provenance or "provided-session-table"
+    else:
+        session_ends = derive_session_end_timestamps(
+            timestamps,
+            expected_bar_minutes=management.expected_bar_minutes,
+            max_gap_multiplier=management.max_gap_multiplier,
+        )
+        session_provenance = session_end_provenance or "inferred-bar-gap"
 
     def abnormal_gap(left_index: int, right_index: int) -> bool:
         if not max_gap_minutes or pd.isna(timestamps.iloc[left_index]) or pd.isna(timestamps.iloc[right_index]):
@@ -172,6 +182,7 @@ def ea_management_outcomes_v3(
     skipped_horizon_gap = 0
     skipped_invalid_atr = 0
     skipped_session_entry = 0
+    ambiguous_intrabar = 0
 
     for i in range(0, count - management.max_bars):
         entry_index = i + 1
@@ -222,6 +233,7 @@ def ea_management_outcomes_v3(
         crossed_gap = False
         break_even_triggered = False
         trailing_activated = False
+        ambiguous_reason = ""
 
         for j in range(entry_index, end + 1):
             if j > entry_index and abnormal_gap(j - 1, j):
@@ -263,14 +275,62 @@ def ea_management_outcomes_v3(
                     bars_held = j - i
                     break
 
+            position_close = close[j] + (spread_j if side == -1 else 0.0)
+            favorable_extreme_price = high[j] if side == 1 else low[j] + spread_j
+            favorable_extreme = side * (favorable_extreme_price - entry)
+
+            old_stop = stop
+            candidate_stop = stop
+            candidate_break_even = False
+            candidate_trailing = False
+            if (
+                management.use_break_even
+                and management.break_even_trigger_atr > 0
+                and favorable_extreme >= decision_atr * management.break_even_trigger_atr
+            ):
+                candidate_break_even = True
+                lock_price = entry + side * buffer_price
+                candidate_stop = max(candidate_stop, lock_price) if side == 1 else min(candidate_stop, lock_price)
+            if (
+                management.use_trailing
+                and management.trail_trigger_atr > 0
+                and management.trail_distance_atr > 0
+                and favorable_extreme >= decision_atr * management.trail_trigger_atr
+            ):
+                candidate_trailing = True
+                trail_candidate = position_close - side * decision_atr * management.trail_distance_atr
+                candidate_stop = max(candidate_stop, trail_candidate) if side == 1 else min(candidate_stop, trail_candidate)
+
             if side == 1:
                 stop_hit = low[j] <= stop
                 target_hit = high[j] >= target
+                adverse_crosses_candidate_stop = low[j] <= candidate_stop
+                candidate_improved = candidate_stop > old_stop + 1e-12
             else:
                 ask_high = high[j] + spread_j
                 ask_low = low[j] + spread_j
                 stop_hit = ask_high >= stop
                 target_hit = ask_low <= target
+                adverse_crosses_candidate_stop = ask_high >= candidate_stop
+                candidate_improved = candidate_stop < old_stop - 1e-12
+
+            # OHLC bars do not reveal whether the favorable trigger or the adverse
+            # move came first. If the management stop would first improve inside this
+            # same bar and the bar also crosses that improved stop, forcing either
+            # sequence would fabricate precision the data does not contain.
+            if not stop_hit and candidate_improved and adverse_crosses_candidate_stop:
+                hit = "ambiguous-intrabar"
+                ambiguous_reason = "management-stop-order-unknown-within-ohlc-bar"
+                exit_price = np.nan
+                exit_index = j
+                exit_spread = spread_j
+                exit_spread_provenance = provenance_j
+                bars_held = j - i
+                stop = candidate_stop
+                break_even_triggered = break_even_triggered or candidate_break_even
+                trailing_activated = trailing_activated or candidate_trailing
+                break
+
             if stop_hit or target_hit:
                 hit = "stop" if stop_hit else "target"
                 exit_price = stop if hit == "stop" else target
@@ -289,40 +349,31 @@ def ea_management_outcomes_v3(
                 bars_held = j - i
                 break
 
-            position_close = close[j] + (spread_j if side == -1 else 0.0)
-            favorable_extreme_price = high[j] if side == 1 else low[j] + spread_j
-            favorable_extreme = side * (favorable_extreme_price - entry)
-            if (
-                management.use_break_even
-                and management.break_even_trigger_atr > 0
-                and favorable_extreme >= decision_atr * management.break_even_trigger_atr
-            ):
-                break_even_triggered = True
-                lock_price = entry + side * buffer_price
-                stop = max(stop, lock_price) if side == 1 else min(stop, lock_price)
-            if (
-                management.use_trailing
-                and management.trail_trigger_atr > 0
-                and management.trail_distance_atr > 0
-                and favorable_extreme >= decision_atr * management.trail_trigger_atr
-            ):
-                trailing_activated = True
-                candidate = position_close - side * decision_atr * management.trail_distance_atr
-                stop = max(stop, candidate) if side == 1 else min(stop, candidate)
+            break_even_triggered = break_even_triggered or candidate_break_even
+            trailing_activated = trailing_activated or candidate_trailing
+            stop = candidate_stop
 
         if crossed_gap:
             skipped_horizon_gap += 1
             continue
-        if not hit or not np.isfinite(exit_price):
+        ambiguous = hit == "ambiguous-intrabar"
+        if not hit or (not ambiguous and not np.isfinite(exit_price)):
             continue
 
-        gross_price = side * (exit_price - entry)
         spread_cost = entry_spread if side == 1 else exit_spread
-        net_price = gross_price - non_spread_cost
         total_cost_price = spread_cost + non_spread_cost
+        if ambiguous:
+            ambiguous_intrabar += 1
+            gross_price = np.nan
+            net_price = np.nan
+        else:
+            gross_price = side * (exit_price - entry)
+            net_price = gross_price - non_spread_cost
         stop_tolerance = max(1e-12, point_size / 2 if point_size else 1e-12)
         stop_kind = (
-            "initial-stop"
+            "ambiguous-managed-stop"
+            if ambiguous
+            else "initial-stop"
             if hit == "stop" and abs(stop - initial_stop) <= stop_tolerance
             else "managed-stop"
             if hit == "stop"
@@ -335,6 +386,9 @@ def ea_management_outcomes_v3(
             "entry_timestamp": entry_timestamp if entry_timestamp is not None else entry_index,
             "hit": hit,
             "exit_reason": hit,
+            "outcome_state": "ambiguous" if ambiguous else "evaluable",
+            "evaluable": not ambiguous,
+            "ambiguous_reason": ambiguous_reason if ambiguous else "",
             "stop_kind": stop_kind,
             "bars_held": bars_held,
             "exit_bar_index": exit_index,
@@ -359,6 +413,7 @@ def ea_management_outcomes_v3(
                 "management": "ohlc-bar-approximation",
             },
             "point_size": float(point_size),
+            "session_end_provenance": session_provenance,
             "gross_price": gross_price,
             "cost_price": total_cost_price,
             "cost_r": total_cost_price / stop_distance,
@@ -372,6 +427,8 @@ def ea_management_outcomes_v3(
     result.attrs["skipped_horizon_gap"] = skipped_horizon_gap
     result.attrs["skipped_invalid_atr"] = skipped_invalid_atr
     result.attrs["skipped_session_entry"] = skipped_session_entry
+    result.attrs["ambiguous_intrabar"] = ambiguous_intrabar
+    result.attrs["session_end_provenance"] = session_provenance
     result.attrs["label_version"] = management.label_version
     result.attrs["management_provenance"] = "ohlc-bar-approximation-no-tick-replay"
     return result

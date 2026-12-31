@@ -18,6 +18,7 @@ input ENUM_SK_SERVER_TZ InpServerTz = SK_TZ_GMT2_US_DST; // Broker server DST mo
 input int    InpFixedGmtOffset = 2;                      // Fixed offset when InpServerTz=SK_TZ_FIXED
 
 int g_manifest = INVALID_HANDLE;
+int g_sessions = INVALID_HANDLE;
 CSkClock g_clock;
 
 void Manifest(const string file, const string symbol, const string timeframe, const int rows,
@@ -77,6 +78,49 @@ string ServerTzName()
    if(InpServerTz == SK_TZ_AUTO_LIVE)
       return "auto-live";
    return "unknown";
+  }
+
+void WriteSymbolSessions(const string symbol)
+  {
+   if(g_sessions == INVALID_HANDLE)
+      return;
+   string broker_server = CsvText(AccountInfoString(ACCOUNT_SERVER));
+   string broker_company = CsvText(AccountInfoString(ACCOUNT_COMPANY));
+   long account_login = AccountInfoInteger(ACCOUNT_LOGIN);
+   string exported_at = TimeToString(TimeTradeServer(), TIME_DATE | TIME_SECONDS);
+   int written = 0;
+   for(int session_type = 0; session_type <= 1; session_type++)
+     {
+      for(int day = 0; day < 7; day++)
+        {
+         for(uint session_index = 0; session_index < 32; session_index++)
+           {
+            datetime from = 0, to = 0;
+            bool ok = session_type == 0
+                      ? SymbolInfoSessionTrade(symbol, (ENUM_DAY_OF_WEEK)day, session_index, from, to)
+                      : SymbolInfoSessionQuote(symbol, (ENUM_DAY_OF_WEEK)day, session_index, from, to);
+            if(!ok)
+               break;
+            FileWriteString(g_sessions,
+                            CsvText(symbol) + ","
+                            + IntegerToString(day) + ","
+                            + IntegerToString((int)session_index) + ","
+                            + (session_type == 0 ? "trade" : "quote") + ","
+                            + IntegerToString((int)from) + ","
+                            + IntegerToString((int)to) + ","
+                            + TimeToString(from, TIME_MINUTES) + ","
+                            + TimeToString(to, TIME_MINUTES) + ","
+                            + broker_server + ","
+                            + broker_company + ","
+                            + IntegerToString(account_login) + ","
+                            + ServerTzName() + ","
+                            + exported_at + "\n");
+            written++;
+           }
+        }
+     }
+   FileFlush(g_sessions);
+   PrintFormat("[EXPORT] %s wrote %d symbol session rows", symbol, written);
   }
 
 ENUM_TIMEFRAMES TimeframeFromName(const string name, bool &ok)
@@ -198,6 +242,11 @@ void OnStart()
       Print("[INIT] cannot open manifest error ", GetLastError());
       return;
      }
+   g_sessions = FileOpen("MoneyMore_symbol_sessions.csv", FILE_WRITE | FILE_TXT | FILE_ANSI | FILE_SHARE_READ);
+   if(g_sessions == INVALID_HANDLE)
+      Print("[INIT] cannot open MoneyMore_symbol_sessions.csv error ", GetLastError());
+   else
+      FileWriteString(g_sessions, "symbol,day_of_week,session_index,session_type,start_seconds,end_seconds,start_time,end_time,broker_server,broker_company,account_login,server_timezone_model,server_time\n");
    string symbols[];
    string timeframes[];
    StringSplit(InpSymbols, ',', symbols);
@@ -212,6 +261,7 @@ void OnStart()
          Manifest("", symbol, "", 0, "", "", "symbol_unavailable");
          continue;
         }
+      WriteSymbolSessions(symbol);
       for(int t = 0; t < ArraySize(timeframes) && !IsStopped(); t++)
         {
          string timeframe = timeframes[t];
@@ -223,6 +273,8 @@ void OnStart()
      }
    FileWriteString(g_manifest, (IsStopped() ? "STOPPED" : "DONE") + "|finished=" + TimeToString(TimeLocal(), TIME_DATE | TIME_SECONDS) + "\r\n");
    FileClose(g_manifest);
+   if(g_sessions != INVALID_HANDLE)
+      FileClose(g_sessions);
    Print("[EXPORT] finished");
   }
 //+------------------------------------------------------------------+

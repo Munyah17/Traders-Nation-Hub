@@ -44,12 +44,12 @@ class EAManagementLabelTests(unittest.TestCase):
     def test_break_even_lock_improves_next_bar_stop(self):
         data = frame([
             (99.0, 99.5, 98.5, 99.0),
-            (100.0, 101.2, 99.9, 101.2),
-            (101.2, 101.3, 100.05, 100.3),
-            (100.3, 100.4, 100.0, 100.1),
+            (100.0, 100.8, 99.9, 100.4),
+            (100.4, 101.3, 100.2, 101.0),
+            (101.0, 101.1, 100.05, 100.2),
+            (100.2, 100.3, 100.0, 100.1),
             (100.1, 100.2, 99.9, 100.0),
             (100.0, 100.1, 99.8, 99.9),
-            (99.9, 100.0, 99.7, 99.8),
         ])
         result = ea_management_outcomes_v3(data, 1, spec(), ScalpCostModel(0.0, 0.0, 0.0, 100.0))
         first = result.iloc[0]
@@ -62,12 +62,12 @@ class EAManagementLabelTests(unittest.TestCase):
     def test_trailing_stop_uses_conservative_close_based_distance(self):
         data = frame([
             (99.0, 99.5, 98.5, 99.0),
-            (100.0, 102.0, 99.9, 102.0),
+            (100.0, 101.15, 99.9, 101.1),
+            (101.1, 102.0, 101.2, 102.0),
             (102.0, 102.1, 100.5, 101.8),
             (101.8, 102.0, 101.4, 101.6),
             (101.6, 101.8, 101.2, 101.4),
             (101.4, 101.5, 101.0, 101.2),
-            (101.2, 101.3, 100.8, 101.0),
         ])
         result = ea_management_outcomes_v3(data, 1, spec(use_break_even=False, trail_distance_atr=1.0), ScalpCostModel(0.0, 0.0, 0.0, 100.0))
         first = result.iloc[0]
@@ -97,6 +97,25 @@ class EAManagementLabelTests(unittest.TestCase):
         self.assertAlmostEqual(first["spread_price"], 0.2)
         self.assertEqual(first["spread_provenance"], "observed")
 
+    def test_same_bar_management_trigger_and_reversal_is_explicitly_ambiguous(self):
+        data = frame([
+            (99.0, 99.5, 98.5, 99.0),
+            (100.0, 101.2, 99.9, 101.2),
+            (101.2, 101.3, 100.05, 100.3),
+            (100.3, 100.4, 100.0, 100.1),
+            (100.1, 100.2, 99.9, 100.0),
+            (100.0, 100.1, 99.8, 99.9),
+            (99.9, 100.0, 99.7, 99.8),
+        ])
+        result = ea_management_outcomes_v3(data, 1, spec(), ScalpCostModel(0.0, 0.0, 0.0, 100.0))
+        first = result.iloc[0]
+        self.assertEqual(first["hit"], "ambiguous-intrabar")
+        self.assertEqual(first["outcome_state"], "ambiguous")
+        self.assertFalse(bool(first["evaluable"]))
+        self.assertEqual(first["ambiguous_reason"], "management-stop-order-unknown-within-ohlc-bar")
+        self.assertTrue(pd.isna(first["net_r"]))
+        self.assertEqual(result.attrs["ambiguous_intrabar"], 1)
+
     def test_session_flatten_exits_before_data_derived_session_end(self):
         rows = [
             (99.0, 99.5, 98.5, 99.0),
@@ -119,6 +138,33 @@ class EAManagementLabelTests(unittest.TestCase):
         self.assertEqual(first["hit"], "session-flatten")
         self.assertEqual(first["exit_bar_index"], 5)
         self.assertAlmostEqual(first["exit_price"], 101.0)
+
+    def test_provided_session_table_overrides_bar_gap_inference(self):
+        rows = [
+            (99.0, 99.5, 98.5, 99.0),
+            (100.0, 100.5, 99.8, 100.2),
+            (100.2, 100.6, 100.0, 100.4),
+            (100.4, 100.8, 100.2, 100.6),
+            (100.6, 101.0, 100.4, 100.8),
+            (101.0, 101.2, 100.8, 101.0),
+            (101.0, 101.2, 100.8, 101.0),
+        ]
+        data = frame(rows, start="2024-01-01T20:00:00Z")
+        session_ends = [None] * len(data)
+        session_ends[2] = data.loc[2, "timestamp"] + pd.Timedelta(minutes=5)
+        result = ea_management_outcomes_v3(
+            data,
+            1,
+            spec(max_bars=6, use_break_even=False, use_trailing=False, flatten_before_session_end_minutes=5.0),
+            ScalpCostModel(0.0, 0.0, 0.0, 100.0),
+            session_end_timestamps=session_ends,
+            session_end_provenance="broker-session-table",
+        )
+        first = result.iloc[0]
+        self.assertEqual(first["hit"], "session-flatten")
+        self.assertEqual(first["exit_bar_index"], 2)
+        self.assertEqual(first["session_end_provenance"], "broker-session-table")
+        self.assertEqual(result.attrs["session_end_provenance"], "broker-session-table")
 
     def test_unflattened_horizon_gap_is_skipped_not_fabricated(self):
         rows = [(100.0, 100.4, 99.8, 100.1) for _ in range(7)]

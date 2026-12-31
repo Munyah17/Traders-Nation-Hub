@@ -16,8 +16,8 @@ import pandas as pd
 from ..db import rows
 from .ea_management_labels import EAManagementSpec, SCALP_LABEL_V3, ea_management_outcomes_v3
 from .market_data import normalize_symbol_for_storage
-from .market_data import normalize_symbol_for_storage
 from .scalp_training import ScalpCostModel
+from .symbol_sessions import latest_symbol_session_rows, session_end_timestamps
 from .trade_learning import (
     TIMEFRAME_MINUTES,
     direction_sign,
@@ -172,7 +172,22 @@ def compare_trip_to_simulation(trip: dict, *, server_tz_model: str = "eu-dst") -
         return {"matched": False, "skip_reason": "missing realized price or decision ATR"}
     duration_minutes = (exit_utc - entry_utc).total_seconds() / 60.0
     spec = validation_spec_for_trip(trip, atr_value, actual_entry, timeframe_minutes, duration_minutes)
-    outcomes = ea_management_outcomes_v3(frame, side, spec, ScalpCostModel(0.0, 0.0, 0.0, 100.0))
+    session_rows = latest_symbol_session_rows(symbol)
+    session_end_values = None
+    session_end_provenance = "inferred-bar-gap"
+    session_end_meta = {"provenance": "inferred-bar-gap", "trade_rows": 0}
+    if session_rows:
+        session_end_values, session_end_meta = session_end_timestamps(frame["timestamp"], session_rows)
+        if session_end_meta.get("provenance") == "broker-session-table":
+            session_end_provenance = "broker-session-table"
+    outcomes = ea_management_outcomes_v3(
+        frame,
+        side,
+        spec,
+        ScalpCostModel(0.0, 0.0, 0.0, 100.0),
+        session_end_timestamps=session_end_values,
+        session_end_provenance=session_end_provenance,
+    )
     if outcomes.empty:
         return {
             "matched": False,
@@ -188,6 +203,14 @@ def compare_trip_to_simulation(trip: dict, *, server_tz_model: str = "eu-dst") -
     if candidates.empty:
         return {"matched": False, "skip_reason": "decision-bar candidate skipped by simulator", "simulator_skips": dict(outcomes.attrs)}
     simulated = candidates.iloc[0].to_dict()
+    if simulated.get("outcome_state") == "ambiguous" or not simulated.get("evaluable", True):
+        return {
+            "matched": False,
+            "skip_reason": "decision-bar outcome is intrabar-ambiguous in OHLC simulation",
+            "ambiguous_reason": simulated.get("ambiguous_reason") or "",
+            "session_end_provenance": simulated.get("session_end_provenance") or session_end_provenance,
+            "simulator_skips": dict(outcomes.attrs),
+        }
     simulated_entry_time = parse_any_utc(simulated.get("entry_timestamp"))
     simulated_exit_index = int(simulated.get("exit_bar_index") or 0)
     simulated_exit_time = parse_any_utc(frame.iloc[simulated_exit_index]["timestamp"].isoformat()) if 0 <= simulated_exit_index < len(frame) else None
@@ -223,6 +246,8 @@ def compare_trip_to_simulation(trip: dict, *, server_tz_model: str = "eu-dst") -
         "realized_exit_reason": trip.get("exit_reason") or "",
         "break_even_triggered": bool(simulated.get("break_even_triggered")),
         "trailing_activated": bool(simulated.get("trailing_activated")),
+        "session_end_provenance": simulated.get("session_end_provenance") or session_end_provenance,
+        "session_end_rows": int(session_end_meta.get("trade_rows") or 0),
         "management_provenance": "ohlc-bar-approximation-no-tick-replay",
     }
 
@@ -281,11 +306,16 @@ def summarize_validation(comparisons: list[dict], skipped: list[dict], *, min_ma
         "matched_trips": len(comparisons),
         "skipped_trips": len(skipped),
         "skip_reasons": dict(Counter(item.get("skip_reason") or "unknown" for item in skipped)),
+        "session_end_provenance": dict(Counter(
+            item.get("session_end_provenance") or "unknown"
+            for item in [*comparisons, *skipped]
+        )),
         "metrics": metrics,
         "tolerances": tolerances,
         "failures": failures,
         "limitations": [
-            "v3 uses decision-timeframe OHLC bars only; exact intrabar break-even/trailing sequencing is unknowable in this milestone.",
+            "v3 uses decision-timeframe OHLC bars only; exact intrabar break-even/trailing sequencing is unknowable in this milestone, so ambiguous management sequences are excluded rather than forced.",
+            "Broker session tables are used when imported; otherwise session flattening falls back to data-derived bar-gap inference.",
             "Realized entries may occur after the next bar open rather than exactly at the open price.",
             "Broker bar spread is aggregated and not exact entry/exit tick spread.",
             "Validation tolerances measure simulator fidelity, not profitability.",

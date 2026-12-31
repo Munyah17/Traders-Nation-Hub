@@ -1,16 +1,24 @@
 {
-  "version": "0.0.89",
+  "version": "0.0.90",
   "increment": "0.0.1",
-  "buildCount": 89,
-  "updatedAt": "2026-12-31T13:15:48.285Z",
+  "buildCount": 90,
+  "updatedAt": "2026-12-31T13:31:56.373Z",
   "history": [
     {
-      "version": "0.0.89",
+      "version": "0.0.90",
       "commit": null,
-      "date": "2026-12-31T13:15:48.285Z",
+      "date": "2026-12-31T13:31:56.373Z",
+      "author": "Devin",
+      "type": "commit",
+      "summary": "Repository commit"
+    },
+    {
+      "version": "0.0.89",
+      "commit": "c00334c",
+      "date": "2026-12-31T15:15:54+02:00",
       "author": "Devin",
       "type": "build",
-      "summary": "Application build"
+      "summary": "Full autonomy now self-governs: the app makes and approves its own decisions"
     },
     {
       "version": "0.0.88",

@@ -4170,3 +4170,112 @@ button.danger-outline:hover {
 .sidebar-refresh {
   width: 100%;
 }
+
+/* Charts page — the canvas is the product; chrome stays compact. */
+.charts-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.charts-panel .panel-header {
+  margin-bottom: 10px;
+}
+
+.chart-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.chart-chip {
+  padding: 3px 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted-strong);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.chart-chip:hover {
+  color: var(--text-strong);
+}
+
+.chart-chip.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent);
+}
+
+.charts-toolbar {
+  align-items: end;
+}
+
+.charts-toolbar label,
+.charts-indicators label {
+  font-size: 12px;
+}
+
+.charts-toolbar input,
+.charts-toolbar select,
+.charts-indicators select {
+  padding: 6px 8px;
+  font-size: 13px;
+}
+
+.charts-indicators {
+  margin-bottom: 10px;
+}
+
+.chart-canvas-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.chart-canvas {
+  height: clamp(430px, 62vh, 860px);
+  width: 100%;
+}
+
+.chart-legend {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--dialog-bg) 82%, transparent);
+  border: 1px solid var(--border-strong);
+  font-size: 12px;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.chart-legend strong {
+  color: var(--text-strong);
+  font-size: 12px;
+}
+
+.chart-legend span {
+  color: var(--muted-strong);
+}
+
+.chart-legend b.pos,
+.chart-legend .pos {
+  color: #2ea06e;
+}
+
+.chart-legend b.neg,
+.chart-legend .neg {
+  color: #d4536b;
+}
+
+.charts-panel .metric-strip {
+  margin-top: 10px;
+}

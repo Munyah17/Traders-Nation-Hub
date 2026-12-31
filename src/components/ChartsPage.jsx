@@ -4,6 +4,15 @@ import { api } from '../lib/api'
 import { useColorScheme } from '../lib/useColorScheme'
 
 const LIMITS = [300, 500, 1000, 2000]
+const PANES = [
+  { id: 'none', label: 'No pane' },
+  { id: 'rsi', label: 'RSI 14' },
+  { id: 'macd', label: 'MACD 12·26·9' },
+]
+const QUICK_SYMBOLS = [
+  'XAUUSD', 'EURUSD', 'GBPUSD', 'USDJPY', 'USDCAD', 'USDCHF', 'AUDUSD', 'NZDUSD',
+  'EURJPY', 'GBPJPY', 'BTCUSD', 'ETHUSD', 'US500', 'NAS100', 'US30', 'DXY', 'USOIL',
+]
 
 function barTime(timestamp) {
   return Math.floor(Date.parse(timestamp) / 1000)
@@ -31,6 +40,51 @@ function ema(bars, period) {
   return out
 }
 
+function bollinger(bars, period = 20, mult = 2) {
+  const mid = []
+  const upper = []
+  const lower = []
+  for (let i = period - 1; i < bars.length; i++) {
+    let sum = 0
+    for (let j = i - period + 1; j <= i; j++) sum += bars[j].close
+    const mean = sum / period
+    let variance = 0
+    for (let j = i - period + 1; j <= i; j++) variance += (bars[j].close - mean) ** 2
+    const sd = Math.sqrt(variance / period)
+    const time = barTime(bars[i].timestamp)
+    mid.push({ time, value: mean })
+    upper.push({ time, value: mean + mult * sd })
+    lower.push({ time, value: mean - mult * sd })
+  }
+  return { mid, upper, lower }
+}
+
+function macd(bars, fast = 12, slow = 26, signal = 9) {
+  const kf = 2 / (fast + 1)
+  const ks = 2 / (slow + 1)
+  const ksig = 2 / (signal + 1)
+  let ef = null
+  let es = null
+  let sig = null
+  const macdLine = []
+  const signalLine = []
+  const histogram = []
+  for (let i = 0; i < bars.length; i++) {
+    ef = ef === null ? bars[i].close : bars[i].close * kf + ef * (1 - kf)
+    es = es === null ? bars[i].close : bars[i].close * ks + es * (1 - ks)
+    const macdValue = ef - es
+    sig = sig === null ? macdValue : macdValue * ksig + sig * (1 - ksig)
+    if (i >= slow - 1) {
+      const time = barTime(bars[i].timestamp)
+      macdLine.push({ time, value: macdValue })
+      signalLine.push({ time, value: sig })
+      const diff = macdValue - sig
+      histogram.push({ time, value: diff, color: diff >= 0 ? 'rgba(46,160,110,0.55)' : 'rgba(212,83,107,0.55)' })
+    }
+  }
+  return { macdLine, signalLine, histogram }
+}
+
 function rsi(bars, period = 14) {
   const out = []
   let gain = 0
@@ -56,6 +110,20 @@ function rsi(bars, period = 14) {
   return out
 }
 
+function atr(bars, period = 14) {
+  if (bars.length < period + 1) return null
+  let sum = 0
+  for (let i = bars.length - period; i < bars.length; i++) {
+    const previousClose = bars[i - 1].close
+    sum += Math.max(
+      bars[i].high - bars[i].low,
+      Math.abs(bars[i].high - previousClose),
+      Math.abs(bars[i].low - previousClose),
+    )
+  }
+  return sum / period
+}
+
 function fmt(value, digits = 5) {
   const n = typeof value === 'number' ? value : parseFloat(value)
   if (Number.isNaN(n)) return '—'
@@ -67,6 +135,7 @@ export default function ChartsPage() {
   const containerRef = useRef(null)
   const chartRef = useRef(null)
   const seriesRef = useRef([])
+  const barsRef = useRef(new Map())
   const [symbols, setSymbols] = useState([])
   const [publicFeeds, setPublicFeeds] = useState({})
   const [symbol, setSymbol] = useState('')
@@ -76,11 +145,13 @@ export default function ChartsPage() {
   const [showVolume, setShowVolume] = useState(true)
   const [showSma, setShowSma] = useState(true)
   const [showEma, setShowEma] = useState(false)
-  const [showRsi, setShowRsi] = useState(true)
+  const [showBb, setShowBb] = useState(false)
+  const [pane, setPane] = useState('rsi')
   const [tick, setTick] = useState(0)
   const [payload, setPayload] = useState(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [legend, setLegend] = useState(null)
 
   useEffect(() => {
     api.get('/api/charts/symbols')
@@ -150,11 +221,17 @@ export default function ChartsPage() {
       rightPriceScale: { borderColor: dark ? '#33404e' : '#d3dae2' },
       crosshair: { mode: 0 },
     })
+    const onCrosshair = (param) => {
+      const bar = param?.time != null ? barsRef.current.get(param.time) : null
+      setLegend(bar || null)
+    }
+    chart.subscribeCrosshairMove(onCrosshair)
     chartRef.current = chart
-    return () => { chart.remove(); chartRef.current = null }
+    return () => { chart.unsubscribeCrosshairMove(onCrosshair); chart.remove(); chartRef.current = null }
   }, [renderedColorScheme])
 
   const bars = useMemo(() => payload?.bars || [], [payload])
+  const atr14 = useMemo(() => atr(bars, 14), [bars])
 
   useEffect(() => {
     const chart = chartRef.current
@@ -163,6 +240,7 @@ export default function ChartsPage() {
       try { chart.removeSeries(series) } catch { /* series already removed */ }
     }
     seriesRef.current = []
+    barsRef.current = new Map(bars.map((bar) => [barTime(bar.timestamp), bar]))
     const track = (series) => { seriesRef.current.push(series); return series }
     const candle = track(chart.addSeries(CandlestickSeries, {
       upColor: '#2ea06e', downColor: '#d4536b', borderVisible: false,
@@ -190,7 +268,14 @@ export default function ChartsPage() {
       track(chart.addSeries(LineSeries, { color: '#4a90f0', lineWidth: 1, priceLineVisible: false, lastValueVisible: false }))
         .setData(ema(bars, 50))
     }
-    if (showRsi && bars.length > 15) {
+    if (showBb && bars.length >= 20) {
+      const bands = bollinger(bars, 20, 2)
+      const bandStyle = { lineWidth: 1, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false }
+      track(chart.addSeries(LineSeries, { color: 'rgba(120,140,200,0.6)', ...bandStyle })).setData(bands.upper)
+      track(chart.addSeries(LineSeries, { color: 'rgba(120,140,200,0.45)', lineStyle: 2, ...bandStyle })).setData(bands.mid)
+      track(chart.addSeries(LineSeries, { color: 'rgba(120,140,200,0.6)', ...bandStyle })).setData(bands.lower)
+    }
+    if (pane === 'rsi' && bars.length > 15) {
       const rsiSeries = track(chart.addSeries(LineSeries, {
         color: '#9a6cf0', lineWidth: 1, priceLineVisible: false,
         priceScaleId: 'rsi', lastValueVisible: true,
@@ -201,24 +286,52 @@ export default function ChartsPage() {
       rsiSeries.createPriceLine({ price: 30, color: '#2ea06e', lineStyle: 2, lineWidth: 1, title: '30' })
       chart.panes()[1]?.setHeight(120)
     }
+    if (pane === 'macd' && bars.length > 35) {
+      const values = macd(bars)
+      const hist = track(chart.addSeries(HistogramSeries, { priceScaleId: 'macd', lastValueVisible: false, priceLineVisible: false }, 1))
+      hist.setData(values.histogram)
+      const macdSeries = track(chart.addSeries(LineSeries, { color: '#4a90f0', lineWidth: 1, priceScaleId: 'macd', priceLineVisible: false, lastValueVisible: false }, 1))
+      macdSeries.setData(values.macdLine)
+      const signalSeries = track(chart.addSeries(LineSeries, { color: '#f0a24a', lineWidth: 1, priceScaleId: 'macd', priceLineVisible: false, lastValueVisible: false }, 1))
+      signalSeries.setData(values.signalLine)
+      const scale = hist.priceScale()
+      scale.applyOptions({ scaleMargins: { top: 0.1, bottom: 0.1 } })
+      chart.panes()[1]?.setHeight(120)
+    }
     chart.timeScale().fitContent()
-  }, [bars, showVolume, showSma, showEma, showRsi, renderedColorScheme])
+  }, [bars, showVolume, showSma, showEma, showBb, pane, renderedColorScheme])
 
   const last = bars[bars.length - 1]
   const prev = bars[bars.length - 2]
   const change = last && prev ? ((last.close - prev.close) / prev.close) * 100 : null
+  const legendBar = legend || last
+  const legendChange = legendBar && legendBar.close != null && legendBar.open
+    ? ((legendBar.close - legendBar.open) / legendBar.open) * 100
+    : null
 
   return (
-    <section className="panel wide" aria-label="Charts">
+    <section className="panel wide charts-panel" aria-label="Charts">
       <div className="panel-header">
         <div>
           <h2>Charts</h2>
-          <p>Candlestick analysis over stored broker and market bars{selected?.synthetic ? ` — ${selected.provider} ${selected.family} (24/7 synthetic)` : ''}.</p>
+          <p>{selected?.synthetic ? `${selected.provider} ${selected.family} (24/7 synthetic)` : 'Stored broker bars or live public feed'}</p>
         </div>
       </div>
-      <div className="form-row">
+
+      <div className="chart-chips" role="group" aria-label="Quick symbols">
+        {QUICK_SYMBOLS.map((item) => (
+          <button
+            key={item}
+            type="button"
+            className={`chart-chip${querySymbol === item ? ' active' : ''}`}
+            onClick={() => setSymbol(item)}
+          >{item}</button>
+        ))}
+      </div>
+
+      <div className="form-row charts-toolbar">
         <label>Symbol
-          <input list="chart-symbols" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="e.g. XAUUSD, EURUSD, AAPL…" />
+          <input list="chart-symbols" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="Type any symbol…" />
           <datalist id="chart-symbols">
             {symbols.map((item) => (
               <option key={item.symbol} value={item.symbol}>
@@ -242,25 +355,47 @@ export default function ChartsPage() {
             {LIMITS.map((item) => <option key={item} value={item}>{item}</option>)}
           </select>
         </label>
-      </div>
-      <div className="form-row">
-        <label><input type="checkbox" checked={showVolume} onChange={(e) => setShowVolume(e.target.checked)} /> Volume</label>
-        <label><input type="checkbox" checked={showSma} onChange={(e) => setShowSma(e.target.checked)} /> SMA 20</label>
-        <label><input type="checkbox" checked={showEma} onChange={(e) => setShowEma(e.target.checked)} /> EMA 50</label>
-        <label><input type="checkbox" checked={showRsi} onChange={(e) => setShowRsi(e.target.checked)} /> RSI 14</label>
         <button type="button" onClick={() => setTick((t) => t + 1)} disabled={loading}>{loading ? 'Loading…' : 'Refresh'}</button>
       </div>
+
+      <div className="form-row charts-indicators">
+        <label><input type="checkbox" checked={showVolume} onChange={(e) => setShowVolume(e.target.checked)} /> Vol</label>
+        <label><input type="checkbox" checked={showSma} onChange={(e) => setShowSma(e.target.checked)} /> SMA 20</label>
+        <label><input type="checkbox" checked={showEma} onChange={(e) => setShowEma(e.target.checked)} /> EMA 50</label>
+        <label><input type="checkbox" checked={showBb} onChange={(e) => setShowBb(e.target.checked)} /> Bollinger 20·2</label>
+        <label>Pane
+          <select value={pane} onChange={(e) => setPane(e.target.value)}>
+            {PANES.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+          </select>
+        </label>
+      </div>
+
       {error && <p className="muted-text" role="alert">{error}</p>}
       {isSynthetic && (
         <p className="muted-text">{querySymbol} is a broker-issued synthetic — no public feed exists; chart it from imported terminal bars.</p>
       )}
       {!isSynthetic && selected && selected.coverage.length === 0 && (
-        <p className="muted-text">No stored bars for {selected.symbol} — configured on a bot without imported data. Use the live public feed or run a terminal bar import.</p>
+        <p className="muted-text">No stored bars for {selected.symbol} — use the live public feed or import terminal bars.</p>
       )}
-      <div ref={containerRef} style={{ height: 420 }} role="img" aria-label={`${querySymbol} ${effectiveTimeframe} candlestick chart`} />
+
+      <div className="chart-canvas-wrap">
+        <div ref={containerRef} className="chart-canvas" role="img" aria-label={`${querySymbol} ${effectiveTimeframe} candlestick chart`} />
+        {legendBar && (
+          <div className="chart-legend" aria-hidden="true">
+            <strong>{querySymbol} · {effectiveTimeframe}</strong>
+            <span>O <b>{fmt(legendBar.open)}</b></span>
+            <span>H <b>{fmt(legendBar.high)}</b></span>
+            <span>L <b>{fmt(legendBar.low)}</b></span>
+            <span>C <b className={legendChange != null && legendChange < 0 ? 'neg' : 'pos'}>{fmt(legendBar.close)}</b></span>
+            <span>Δ <b className={legendChange != null && legendChange < 0 ? 'neg' : 'pos'}>{legendChange == null ? '—' : `${legendChange >= 0 ? '+' : ''}${fmt(legendChange, 2)}%`}</b></span>
+          </div>
+        )}
+      </div>
+
       <div className="metric-strip" role="group" aria-label="Latest bar">
         <span>Close <strong>{last ? fmt(last.close) : '—'}</strong></span>
         <span>Δ bar <strong>{change === null ? '—' : `${change >= 0 ? '+' : ''}${fmt(change, 3)}%`}</strong></span>
+        <span>ATR 14 <strong>{atr14 == null ? '—' : fmt(atr14)}</strong></span>
         <span>Spread <strong>{last?.spread_price != null ? fmt(last.spread_price) : last?.spread_points != null ? `${fmt(last.spread_points, 1)} pts` : '—'}</strong></span>
         <span>Bars <strong>{bars.length}</strong></span>
         <span>Range <strong>{bars.length ? `${bars[0].timestamp.slice(0, 10)} → ${last.timestamp.slice(0, 10)}` : '—'}</strong></span>

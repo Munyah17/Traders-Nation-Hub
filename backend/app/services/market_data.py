@@ -104,6 +104,32 @@ YAHOO_SYMBOL_MAP = {
     "XAUUSD": "GC=F",
     "XAU/USD": "GC=F",
     "GOLD": "GC=F",
+    "XAGUSD": "SI=F",
+    "SILVER": "SI=F",
+    "USDJPY": "JPY=X",
+    "USDCAD": "CAD=X",
+    "USDCHF": "CHF=X",
+    "EURJPY": "EURJPY=X",
+    "GBPJPY": "GBPJPY=X",
+    "EURGBP": "EURGBP=X",
+    "NAS100": "^NDX",
+    "US100": "^NDX",
+    "USTEC": "^NDX",
+    "US500": "^GSPC",
+    "SPX500": "^GSPC",
+    "US30": "^DJI",
+    "DOW30": "^DJI",
+    "UK100": "^FTSE",
+    "GER40": "^GDAXI",
+    "DE40": "^GDAXI",
+    "JP225": "^N225",
+    "BTCUSD": "BTC-USD",
+    "ETHUSD": "ETH-USD",
+    "USOIL": "CL=F",
+    "WTIUSD": "CL=F",
+    "UKOIL": "BZ=F",
+    "DXY": "DX-Y.NYB",
+    "USDX": "DX-Y.NYB",
 }
 PANDAS_RULES = {
     "M1": "1min",
@@ -545,7 +571,9 @@ def yahoo_symbol_for(symbol: str) -> str:
     normalized = symbol.upper().replace(".", "").replace("_", "")
     if normalized in YAHOO_SYMBOL_MAP:
         return YAHOO_SYMBOL_MAP[normalized]
-    if normalized.endswith("USD") and len(normalized) == 6:
+    if len(normalized) == 6 and normalized.isalpha():
+        # Six-letter alphabetic codes are almost always an FX pair; Yahoo
+        # carries every ISO cross as CCYCCY=X (EURUSD=X, AUDJPY=X, ...).
         return f"{normalized}=X"
     return symbol.upper()
 

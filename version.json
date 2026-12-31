@@ -1,16 +1,24 @@
 {
-  "version": "0.0.85",
+  "version": "0.0.86",
   "increment": "0.0.1",
-  "buildCount": 85,
-  "updatedAt": "2026-12-31T12:12:12.017Z",
+  "buildCount": 86,
+  "updatedAt": "2026-12-31T13:00:16.926Z",
   "history": [
     {
-      "version": "0.0.85",
+      "version": "0.0.86",
       "commit": null,
-      "date": "2026-12-31T12:12:12.017Z",
+      "date": "2026-12-31T13:00:16.926Z",
+      "author": "Munyah17",
+      "type": "build",
+      "summary": "Application build"
+    },
+    {
+      "version": "0.0.85",
+      "commit": "a7ba1ba",
+      "date": "2026-12-31T14:12:11+02:00",
       "author": "Munyah17",
       "type": "commit",
-      "summary": "Repository commit"
+      "summary": "Document the consolidated trading-toolkit layout"
     },
     {
       "version": "0.0.84",

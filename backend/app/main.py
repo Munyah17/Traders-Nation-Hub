@@ -17,6 +17,7 @@ from .services.autonomous_supervisor import supervise_autonomous_bots
 from .services.scalp_shadow import maintain_scalp_shadow
 from .services.control_plane import write_bot_control_preserving
 from .services.event_monitor import monitor_volatile_events
+from .services.mt5_link import link_probe
 from .services.outcome_learning import maintain_outcome_learning_snapshots
 from .services.trade_learning import refresh_trade_learning_if_needed
 
@@ -38,6 +39,7 @@ event_monitor_task: asyncio.Task | None = None
 outcome_task: asyncio.Task | None = None
 autonomy_task: asyncio.Task | None = None
 shadow_task: asyncio.Task | None = None
+link_task: asyncio.Task | None = None
 
 
 async def scalp_shadow_loop(interval_seconds: int = 60) -> None:
@@ -53,6 +55,15 @@ async def autonomy_supervisor_loop(interval_seconds: int = 30) -> None:
     while True:
         try:
             await asyncio.to_thread(supervise_autonomous_bots)
+        except Exception:
+            pass
+        await asyncio.sleep(interval_seconds)
+
+
+async def mt5_link_loop(interval_seconds: int = 90) -> None:
+    while True:
+        try:
+            await asyncio.to_thread(link_probe)
         except Exception:
             pass
         await asyncio.sleep(interval_seconds)
@@ -76,7 +87,7 @@ async def evaluate_outcomes_loop(interval_seconds: int = 900) -> None:
 
 @app.on_event("startup")
 async def startup() -> None:
-    global collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task
+    global collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task, link_task
     init_db()
     for bot in rows("SELECT * FROM bots"):
         try:
@@ -88,11 +99,12 @@ async def startup() -> None:
     outcome_task = asyncio.create_task(evaluate_outcomes_loop())
     autonomy_task = asyncio.create_task(autonomy_supervisor_loop())
     shadow_task = asyncio.create_task(scalp_shadow_loop())
+    link_task = asyncio.create_task(mt5_link_loop())
 
 
 @app.on_event("shutdown")
 async def shutdown() -> None:
-    tasks = [task for task in (collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task) if task]
+    tasks = [task for task in (collector_task, event_monitor_task, outcome_task, autonomy_task, shadow_task, link_task) if task]
     for task in tasks:
         task.cancel()
     for task in tasks:

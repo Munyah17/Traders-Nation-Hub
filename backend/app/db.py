@@ -202,6 +202,7 @@ CREATE TABLE IF NOT EXISTS tester_round_trips (
     run_id INTEGER NOT NULL REFERENCES tester_runs(id) ON DELETE CASCADE,
     sequence INTEGER NOT NULL,
     symbol TEXT NOT NULL DEFAULT '',
+    timeframe TEXT NOT NULL DEFAULT '',
     direction TEXT NOT NULL DEFAULT '',
     volume REAL NOT NULL DEFAULT 0,
     open_time TEXT NOT NULL DEFAULT '',
@@ -211,6 +212,10 @@ CREATE TABLE IF NOT EXISTS tester_round_trips (
     profit REAL NOT NULL DEFAULT 0,
     commission REAL NOT NULL DEFAULT 0,
     swap REAL NOT NULL DEFAULT 0,
+    intended_price REAL,
+    executed_price REAL,
+    stop_price REAL,
+    target_price REAL,
     entry_deal INTEGER NOT NULL DEFAULT 0,
     exit_deal INTEGER NOT NULL DEFAULT 0,
     entry_order INTEGER NOT NULL DEFAULT 0,
@@ -618,6 +623,25 @@ CREATE TABLE IF NOT EXISTS chat_actions (
 
 CREATE INDEX IF NOT EXISTS idx_chat_actions_session
     ON chat_actions(session_id,status);
+
+CREATE TABLE IF NOT EXISTS mt5_symbol_contracts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    symbol TEXT NOT NULL,
+    digits INTEGER,
+    point REAL,
+    tick_size REAL,
+    tick_value REAL,
+    volume_min REAL,
+    volume_max REAL,
+    volume_step REAL,
+    stops_level INTEGER,
+    freeze_level INTEGER,
+    spread_points REAL,
+    raw TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(account_id,symbol)
+);
 """
 
 
@@ -806,6 +830,17 @@ def init_db() -> None:
         chat_action_columns = {row[1] for row in conn.execute("PRAGMA table_info(chat_actions)")}
         if chat_action_columns and "message_id" not in chat_action_columns:
             conn.execute("ALTER TABLE chat_actions ADD COLUMN message_id INTEGER NOT NULL DEFAULT 0")
+        tester_trip_columns = {row[1] for row in conn.execute("PRAGMA table_info(tester_round_trips)")}
+        tester_trip_migrations = [
+            ("timeframe", "ALTER TABLE tester_round_trips ADD COLUMN timeframe TEXT NOT NULL DEFAULT ''"),
+            ("intended_price", "ALTER TABLE tester_round_trips ADD COLUMN intended_price REAL"),
+            ("executed_price", "ALTER TABLE tester_round_trips ADD COLUMN executed_price REAL"),
+            ("stop_price", "ALTER TABLE tester_round_trips ADD COLUMN stop_price REAL"),
+            ("target_price", "ALTER TABLE tester_round_trips ADD COLUMN target_price REAL"),
+        ]
+        for column, statement in tester_trip_migrations:
+            if tester_trip_columns and column not in tester_trip_columns:
+                conn.execute(statement)
         conn.commit()
 
 

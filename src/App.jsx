@@ -5,6 +5,7 @@ import { useColorScheme } from './lib/useColorScheme'
 import AutonomousTradingControl from './components/AutonomousTradingControl'
 import ChartsPage from './components/ChartsPage'
 import MLKnowledgeHub from './components/MLKnowledgeHub'
+import MT5LinkPage from './components/MT5LinkPage'
 import ProfileMenu from './components/ProfileMenu'
 import TradingPage from './components/TradingPage'
 import './App.css'
@@ -67,6 +68,7 @@ const navigation = [
   { id: 'revenue', label: 'Revenue Analytics', hint: 'Equity & P&L' },
   { id: 'trades', label: 'Trades', hint: 'Results & money' },
   { id: 'accounts', label: 'Accounts', hint: 'Terminal access' },
+  { id: 'mt5link', label: 'MT5 Link', hint: 'Terminal bridge' },
   { id: 'bots', label: 'Bots', hint: 'Execution control' },
   { id: 'ai', label: 'AI Governor', hint: 'Market context' },
   { id: 'chat', label: 'AI Chat', hint: 'Assistant & actions' },
@@ -112,6 +114,11 @@ const pageCopy = {
     eyebrow: 'Infrastructure',
     title: 'Accounts',
     description: 'Configure MetaTrader 5 terminal links and verify MCP connectivity before automation.',
+  },
+  mt5link: {
+    eyebrow: 'Terminal Bridge',
+    title: 'MT5 Link',
+    description: 'Familiarize the terminal with the app: setup checklist, live fingerprint, and reconciliation between dashboard state and MetaTrader 5.',
   },
   bots: {
     eyebrow: 'Execution',
@@ -2389,6 +2396,8 @@ function App() {
             </form>
           </section>
         )}
+
+        {tab === 'mt5link' && <MT5LinkPage accounts={accounts} />}
 
         {tab === 'bots' && (
           <section className="two-column" aria-label="Bot configuration">

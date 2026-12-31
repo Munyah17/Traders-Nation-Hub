@@ -16,7 +16,9 @@ EA_STALE_AFTER_SECONDS = 90
 #                        restricts direction, stale/missing analysis is advisory
 #   semi-autonomous   -> full ML artifact gate, entries capped at 50% risk
 #   guided-autonomous -> full ML artifact gate at configured risk
-#   full-autonomous   -> deterministic EA analysis alone inside hard limits
+#   full-autonomous   -> power of attorney: the supervisor keeps applying the
+#                        owner's latest applied decisions and validated signals;
+#                        the EA executes inside hard limits
 AUTONOMY_LEVELS = {
     "analysis-only", "analysis-signal", "semi-autonomous",
     "guided-autonomous", "full-autonomous",

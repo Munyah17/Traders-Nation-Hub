@@ -8,7 +8,7 @@ kill-switch, and catastrophic-equity controls locally.
 
 import json
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ..db import execute, rows, row
 from .control_plane import (
@@ -288,6 +288,40 @@ def combine_symbol_evaluations(evaluations: list[dict]) -> dict:
     }
 
 
+def latest_applied_decision(bot: dict) -> dict | None:
+    """Newest still-fresh AI Governor decision the owner applied to this bot.
+
+    A decision stays authoritative for its prediction horizon; after that the
+    bot falls back to validated signals or its own EA analysis rather than
+    trading on stale judgment.
+    """
+    item = row(
+        """
+        SELECT * FROM ai_decisions
+        WHERE bot_id=? AND applied=1
+        ORDER BY id DESC LIMIT 1
+        """,
+        (bot.get("id"),),
+    )
+    if not item:
+        return None
+    created = parse_timestamp(item.get("created_at"))
+    horizon = int(item.get("prediction_horizon_bars") or 16)
+    expires = created + timedelta(minutes=timeframe_minutes_value(bot.get("timeframe")) * horizon) if created else None
+    if not expires or utc_now() > expires:
+        return None
+    payload = json_object(item.get("payload"))
+    return {
+        "id": item.get("id"),
+        "ai_bias": payload.get("ai_bias") or "neutral",
+        "risk_multiplier": payload.get("risk_multiplier") if payload.get("risk_multiplier") is not None else item.get("risk_multiplier"),
+        "news_block": bool(payload.get("news_block")),
+        "confidence": item.get("confidence"),
+        "action": item.get("action") or "",
+        "expires_at": expires.isoformat(),
+    }
+
+
 def preserve_control_state(bot: dict) -> dict:
     existing = read_control_file(bot.get("control_file") or "MoneyMore_control.csv", bot_files_root(bot))
     halted = bot.get("status") == "halted"
@@ -311,12 +345,13 @@ def write_supervision(bot: dict, evaluation: dict, combined: dict, *, signal_bia
         "analysis_confidence": f"{float((evaluation or {}).get('confidence') or 0.0):.4f}",
         "analysis_reason": (combined.get("reason") or "autonomous analysis unavailable")[:110],
     }
+    news_block = combined.get("news_block")
     path = write_bot_control(
         bot,
         enabled=state["enabled"],
         kill_switch=state["kill_switch"],
         risk_multiplier=max(0.0, min(1.0, float(combined.get("risk_multiplier") or 0.0))),
-        news_block=state["news_block"],
+        news_block=state["news_block"] if news_block is None else bool(news_block),
         ai_bias=combined.get("bias") or "blocked",
         analysis_fields=analysis,
     )
@@ -369,13 +404,6 @@ def supervise_bot(bot: dict, *, force: bool = False) -> dict:
         "ea_connected": runtime.get("ea_connected"), "positions": runtime.get("ea_positions"),
         "written": False, "tradable": False, "bias": "neutral", "risk_multiplier": 0.0,
     }
-    if level == "full-autonomous":
-        result.update({
-            "tradable": True, "bias": "neutral", "risk_multiplier": 1.0,
-            "reason": "full deterministic EA autonomy; the EA trades its own closed-bar analysis inside configured hard limits",
-        })
-        return result
-
     symbols = bot_symbols(bot)
     evaluations = [evaluate_symbol(bot, symbol) for symbol in symbols]
     evaluation = min(evaluations, key=lambda item: item.get("valid_until") or "9999") if evaluations else {}
@@ -384,7 +412,29 @@ def supervise_bot(bot: dict, *, force: bool = False) -> dict:
     computed_bias = computed.get("bias") or "blocked"
     signal_bias = computed_bias
 
-    if level == "analysis-only":
+    if level == "full-autonomous":
+        # Power of attorney: the app runs the bot like the owner would. It keeps
+        # applying the newest decision the owner approved, uses validated
+        # signals when they exist, and only leaves the EA to its own closed-bar
+        # analysis when the app has nothing fresh to say.
+        decision = latest_applied_decision(bot)
+        if decision:
+            signal_bias = str(decision.get("ai_bias") or "neutral")
+            combined = {
+                "bias": signal_bias,
+                "risk_multiplier": max(0.0, min(1.0, float(decision.get("risk_multiplier") or 0.0))),
+                "news_block": bool(decision.get("news_block")),
+                "tradable": True,
+                "reason": f"carrying applied decision #{decision['id']} ({decision.get('action') or 'bounded analysis'}) until {decision.get('expires_at')}",
+            }
+        elif computed.get("tradable"):
+            pass
+        else:
+            combined = {
+                "bias": "neutral", "risk_multiplier": 1.0, "tradable": True,
+                "reason": f"full autonomy with no fresh applied decision or validated signal; EA trades its own analysis ({computed.get('reason')})"[:700],
+            }
+    elif level == "analysis-only":
         # Entries stay blocked; the computed signal is still written so the
         # dashboard and the control file show what the analysis would do.
         combined = {

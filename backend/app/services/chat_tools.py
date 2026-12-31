@@ -425,7 +425,7 @@ BUILTIN_TOOLS = {
         "handler": tool_halt_bot,
     },
     "set_bot_autonomy_level": {
-        "description": "Change a bot's position on the autonomy ladder: analysis-only (record signals, no trading), analysis-signal (advisory direction filter), semi-autonomous (ML-gated at half risk), guided-autonomous (fully ML-gated), or full-autonomous (deterministic EA inside hard limits). Rewrites the bot control file. Requires user confirmation.",
+        "description": "Change a bot's position on the autonomy ladder: analysis-only (record signals, no trading), analysis-signal (advisory direction filter), semi-autonomous (ML-gated at half risk), guided-autonomous (fully ML-gated), or full-autonomous (power of attorney: the app keeps applying the latest approved decisions and validated signals while the EA executes inside hard limits). Rewrites the bot control file. Requires user confirmation.",
         "parameters": {
             "type": "object",
             "properties": {
